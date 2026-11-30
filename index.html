@@ -520,7 +520,7 @@ html.auth-pending body,html.auth-locked body{overflow:hidden;}
       <button type="button" class="btn-ghost" id="addManualTransferRowBtn">＋ 手动加一行</button>
       <button type="button" class="btn-ghost" id="restoreTransferAutoBtn">检查手动金额／恢复自动计算</button>
       <button class="btn-ghost" id="cancelTransferPreviewBtn">取消预览</button>
-      <span class="hint" id="transferPreviewStatus">会从原 CN 最后一单开始向上修改。</span>
+      <span class="hint" id="transferPreviewStatus">自动跳过已发货，只从原 CN 最后一个未发货排位开始向上转单。</span>
     </div>
   </div>
 
@@ -10992,11 +10992,14 @@ body.export-rendering .cart-count{ font-size:28px; }
       const positions=sub?blindMatch.positions:(allocations[col.id]||[]).map((value,index)=>{
         if(normalizeDispatchKey(value)!==normalizeDispatchKey(source)) return -1;
         return index;
-      }).filter(index=>index>=0), available=positions.length;
-      if(!available) return {ok:false,text:sub?`没有找到 ${source} 的 ${sub}`:`没有找到 ${source}`};
-      if(available<qty) return {ok:false,text:`只找到 ${available} 个`};
-      const rows=positions.slice(-qty), affected=rows.map(index=>index+1);
-      return {ok:true,text:`${sub?sub+' · ':''}第${affected.join('、')}行 → ${target}`,col,qty,rows,positions:affected,sub};
+      }).filter(index=>index>=0);
+      const currentSheet=sheets.find(sheet=>sheet.id===activeSheetId)||{}, transferSheet={...currentSheet,allocations,matrixBlindSubCells};
+      const eligible=positions.filter(index=>![col,...(col.comboMembers||[])].some(member=>normalizeDispatchKey(allocations[member.id]?.[index])===normalizeDispatchKey(source)&&dispatchShipmentFor(transferSheet,member,index,source,matrixItemDisplayName(member,index,matrixBlindSubCells||{}))));
+      const available=eligible.length, skipped=positions.length-available;
+      if(!available) return {ok:false,text:skipped?`没有可转的未发货排位（已跳过 ${skipped} 个已发货）`:sub?`没有找到 ${source} 的 ${sub}`:`没有找到 ${source}`};
+      if(available<qty) return {ok:false,text:`未发货仅 ${available} 个${skipped?`，已跳过 ${skipped} 个已发货`:''}`};
+      const rows=eligible.slice(-qty), affected=rows.map(index=>index+1);
+      return {ok:true,text:`${sub?sub+' · ':''}第${affected.join('、')}行 → ${target}${skipped?`（跳过已发货 ${skipped} 个）`:''}`,col,qty,rows,positions:affected,sub};
     }
     function swapRowCheck(row){
       const source=String(row.source||'').trim(), target=String(row.target||'').trim(), sub=String(row.sub||'').trim(), targetSub=String(row.targetSub||'').trim(), col=columns.find(isBlindColumn);
@@ -11048,7 +11051,7 @@ body.export-rendering .cart-count{ font-size:28px; }
       const raw=$('commentInput').value.trim(); if(!raw){ alert('请先在上面的文字框粘贴转单文字。\n\n普通转单格式：\n阿崩 冲击1 转 小明\n阿崩 超梦2 给 小红\n\n抽奖结果转单格式：\n傻白白 轻梦 转 壹\n傻白白 轻梦 给 壹\n\n换赏格式：\n阿崩 冲击 换 小明 超梦'); return; }
       transferPreviewRows=actionContentLines(raw).filter(line=>/(?:转给|出给|转|出|给|到|->|→|➡)/.test(line)).map(parseTransferLine).filter(Boolean);
       transferPreviewSignature=actionPreviewDataSignature();
-      $('transferPreviewStatus').textContent='会从原 CN 最后一单开始向上修改。'; $('transferPreviewStatus').style.color='';
+      $('transferPreviewStatus').textContent='自动跳过已发货，只从原 CN 最后一个未发货排位开始向上转单。'; $('transferPreviewStatus').style.color='';
       renderTransferPreview(); $('previewPanel').style.display='none'; previewRows=[];
       $('transferPreviewPanel').style.display=transferPreviewRows.length?'block':'none';
       if(transferPreviewRows.length) showTransferMatrixPreview(); else clearMatrixPreview();
@@ -11228,8 +11231,8 @@ body.export-rendering .cart-count{ font-size:28px; }
         if(!fromKey||!toKey||fromKey===toKey)throw new Error('转出和接单 CN 必须不同');
         const col=check.col,arr=sheet.allocations[col.id]||[],qty=Math.max(1,check.qty||row.qty||1);
         const candidates=arr.map((name,index)=>String(name||'').trim()===from&&(!check.sub||String(sheet.matrixBlindSubCells?.[matrixBoughtKey(col.id,index)]||'').trim()===check.sub)?index:-1).filter(index=>index>=0);
-        const positions=candidates.slice(-qty);if(positions.length!==qty)throw new Error(`${from} 的 ${col.name} 数量不足，可能重复转单，请重新预览`);
-        if(positions.some(index=>dispatchShipmentFor(sheet,col,index,from,matrixItemDisplayName(col,index,sheet.matrixBlindSubCells||{}))))throw new Error('要转的谷子已经标记发货，请先核对并撤销发货标记');
+        const eligible=candidates.filter(index=>![col,...(col.comboMembers||[])].some(member=>normalizeDispatchKey(sheet.allocations[member.id]?.[index])===fromKey&&dispatchShipmentFor(sheet,member,index,from,matrixItemDisplayName(member,index,sheet.matrixBlindSubCells||{}))));
+        const positions=eligible.slice(-qty);if(positions.length!==qty)throw new Error(`${from} 的 ${col.name} 未发货数量不足（可转 ${eligible.length} 个，已发货 ${candidates.length-eligible.length} 个已跳过），请重新预览`);
         const records=recordsForSheet(sheet),source=records.find(r=>r.key===fromKey),target=records.find(r=>r.key===toKey);
         if(source?.historyUnknown||target?.historyUnknown)throw new Error('转单双方有只保存完成标记的旧收退补记录，请先在“收退补流水”核对历史金额');
         if(source?.manual||target?.manual||[from,to,fromKey,toKey].some(name=>Object.prototype.hasOwnProperty.call(sheet.paymentEdits,'alipay:'+name))){const error=new Error('转单双方有手动应收或手动退补金额，需要先核对手动值。');error.code='TRANSFER_MANUAL_OVERRIDE';throw error;}
