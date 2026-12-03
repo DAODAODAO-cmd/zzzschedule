@@ -10658,11 +10658,12 @@ body.export-rendering .cart-count{ font-size:28px; }
     }
     function actionGoodsOptions(kind,person){
       const key=normalizeDispatchKey(person),rows=kind==='transfer'?transferPreviewRows:kind==='cancel'?cancelPreviewRows:[];
+      const transferSheet=kind==='transfer'?buildTransferSelectionDraft().sheet:null;
       return columns.map(col=>{
         const owned=(allocations[col.id]||[]).filter(name=>String(name||'').trim()&&(!key||normalizeDispatchKey(name)===key)).length;
         const reserved=rows.reduce((n,row)=>{const c=actionRowColumn(row),owner=kind==='transfer'?row.source:row.person;return c&&Number(c.id)===Number(col.id)&&normalizeDispatchKey(owner)===key?n+Math.max(1,parseInt(row.qty,10)||1):n;},0);
-        const available=kind==='cancel'&&person?cancelPositionsForColumn(col,String(person).trim(),1).remaining:owned;
-        return {id:col.id,name:String(col.name||''),owned,available:Math.max(0,available-reserved)};
+        const available=kind==='transfer'?transferEligiblePositions(transferSheet,col,person).eligible.length:kind==='cancel'&&person?cancelPositionsForColumn(col,String(person).trim(),1).remaining:owned;
+        return {id:col.id,name:String(col.name||''),owned,available:Math.max(0,available-(kind==='transfer'?0:reserved))};
       }).filter(col=>col.name&&(!key||col.owned>0));
     }
     function attachActionCnPicker(input,listId,menuId){
@@ -10708,7 +10709,7 @@ body.export-rendering .cart-count{ font-size:28px; }
         const render=()=>{
           picker.goodsSignature=actionPreviewDataSignature();
           const people=[...new Set(Object.values(allocations).flat().map(v=>String(v||'').trim()).filter(Boolean))];picker.querySelector('datalist').innerHTML=people.map(name=>`<option value="${escapeAttr(name)}"></option>`).join('');
-          list.innerHTML=actionGoodsOptions(kind,person.value.trim()).map(col=>`<div class="action-goods-option" data-goods-option="${col.id}" data-search="${escapeAttr(col.name.normalize('NFKC').toLowerCase())}"><input type="checkbox" aria-label="选择 ${escapeAttr(col.name)}" ${kind!=='blind'&&col.available===0?'disabled':''}><span class="goods-name">${escapeHtml(col.name)}<small>${person.value.trim()?'当前 CN 持有':'当前排位'} ${col.owned} 件${kind==='cancel'?' · 可撤 '+col.available+' 件':''}</small></span>${kind!=='blind'?`<input type="number" inputmode="numeric" min="1" max="${col.available}" step="1" value="1" aria-label="${escapeAttr(col.name)}的数量">`:'<span class="hint">挂载</span>'}</div>`).join('')||'<p class="hint" style="padding:10px">当前排单没有匹配的谷子，请核对 CN。</p>';
+          list.innerHTML=actionGoodsOptions(kind,person.value.trim()).map(col=>`<div class="action-goods-option" data-goods-option="${col.id}" data-search="${escapeAttr(col.name.normalize('NFKC').toLowerCase())}"><input type="checkbox" aria-label="选择 ${escapeAttr(col.name)}" ${kind!=='blind'&&col.available===0?'disabled':''}><span class="goods-name">${escapeHtml(col.name)}<small>${person.value.trim()?'当前 CN 持有':'当前排位'} ${col.owned} 件${kind==='cancel'?' · 可撤 '+col.available+' 件':kind==='transfer'?' · 未发货可转 '+col.available+' 件（已扣除预览占用）':''}</small></span>${kind!=='blind'?`<input type="number" inputmode="numeric" min="1" max="${col.available}" step="1" value="1" aria-label="${escapeAttr(col.name)}的数量">`:'<span class="hint">挂载</span>'}</div>`).join('')||'<p class="hint" style="padding:10px">当前排单没有匹配的谷子，请核对 CN。</p>';
           filter();updateCount();
         };
         picker.refreshGoodsScope=()=>{if(picker.dataset.sheet!==String(activeSheetId)||picker.dataset.workspace!==String(syncCode||'')){person.value='';search.value='';picker.dataset.sheet=String(activeSheetId);picker.dataset.workspace=String(syncCode||'');render();}};
@@ -10922,13 +10923,14 @@ body.export-rendering .cart-count{ font-size:28px; }
       value=value.replace(new RegExp(`(^|\\s)${found.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')}(?=\\s|$)`),' ').replace(/\s+/g,' ').trim();
       return {text:value,sub:found};
     }
-    function findBlindSubTransferPositions(source, sub, preferredText=''){
+    function findBlindSubTransferPositions(source, sub, preferredText='',sourceSheet=null){
       const preferred=findBlindColumnByText(preferredText);
       const cols=preferred?[preferred]:blindColumns();
+      const names=sourceSheet?.allocations||allocations,blind=sourceSheet?.matrixBlindSubCells||matrixBlindSubCells;
       for(const col of cols){
-        const positions=(allocations[col.id]||[]).map((value,index)=>{
+        const positions=(names[col.id]||[]).map((value,index)=>{
           if(normalizeDispatchKey(value)!==normalizeDispatchKey(source)) return -1;
-          if(String(matrixBlindSubCells[matrixBoughtKey(col.id,index)]||'').trim()!==sub) return -1;
+          if(String(blind[matrixBoughtKey(col.id,index)]||'').trim()!==sub) return -1;
           return index;
         }).filter(index=>index>=0);
         if(positions.length) return {col,positions};
@@ -10982,66 +10984,75 @@ body.export-rendering .cart-count{ font-size:28px; }
       if(sourceKnown) source=sourceKnown; if(targetKnown) target=targetKnown;
       return {id:rowIdSeed++,source,itemText,qty,target,sub:sourceSubData.sub||sourceLeftover||itemSubData.sub,mode:'transfer',raw:text};
     }
-    function transferRowCheck(row){
-      if(row.mode==='swap') return swapRowCheck(row);
+    function transferEligiblePositions(sheet,col,person,sub=''){
+      const key=normalizeDispatchKey(person),list=sheet.allocations?.[col.id]||[];
+      const candidates=list.map((value,index)=>String(value||'').trim()&&(!key||normalizeDispatchKey(value)===key)&&(!sub||String(sheet.matrixBlindSubCells?.[matrixBoughtKey(col.id,index)]||'').trim()===sub)?index:-1).filter(index=>index>=0);
+      const eligible=candidates.filter(index=>{
+        const owner=String(list[index]||'').trim(),ownerKey=normalizeDispatchKey(owner);
+        return ![col,...(col.comboMembers||[])].some(member=>normalizeDispatchKey(sheet.allocations?.[member.id]?.[index])===ownerKey&&dispatchShipmentFor(sheet,member,index,owner,matrixItemDisplayName(member,index,sheet.matrixBlindSubCells||{})));
+      });
+      return {candidates,eligible,skipped:candidates.length-eligible.length};
+    }
+    function buildTransferSelectionDraft(rows=transferPreviewRows){
+      const original=sheets.find(sheet=>sheet.id===activeSheetId)||{};
+      const sheet={...original,allocations:deepClone(allocations),matrixBlindSubCells:deepClone(matrixBlindSubCells)},checks=[],transferCells=[];
+      for(const row of rows){
+        const check=transferRowCheck(row,sheet);checks.push({row,check});if(!check.ok)continue;
+        if(row.mode==='swap'){
+          sheet.matrixBlindSubCells[matrixBoughtKey(check.col.id,check.sourceIndex)]=check.targetSub;
+          sheet.matrixBlindSubCells[matrixBoughtKey(check.col.id,check.targetIndex)]=check.sub;
+          transferCells.push({col:check.col.id,row:check.sourceIndex,from:`${row.source} ${check.sub}`,to:check.targetSub},{col:check.col.id,row:check.targetIndex,from:`${row.target} ${check.targetSub}`,to:check.sub});
+          continue;
+        }
+        for(const index of check.rows){
+          const owner=sheet.allocations[check.col.id][index];
+          for(const member of [check.col,...(check.col.comboMembers||[])])if(normalizeDispatchKey(sheet.allocations[member.id]?.[index])===normalizeDispatchKey(owner)){
+            transferCells.push({col:member.id,row:index,from:sheet.allocations[member.id][index],to:String(row.target||'').trim()});sheet.allocations[member.id][index]=String(row.target||'').trim();
+          }
+        }
+      }
+      return {sheet,checks,transferCells};
+    }
+    function transferRowCheck(row,sourceSheet=null){
+      if(!sourceSheet&&transferPreviewRows.includes(row))return buildTransferSelectionDraft().checks.find(entry=>entry.row===row).check;
+      if(row.mode==='swap') return swapRowCheck(row,sourceSheet);
       const source=String(row.source||'').trim(), target=String(row.target||'').trim(), qty=Math.max(1,parseInt(row.qty,10)||1), sub=String(row.sub||'').trim();
-      const blindMatch=sub?findBlindSubTransferPositions(source,sub,row.itemText):null;
+      const blindMatch=sub?findBlindSubTransferPositions(source,sub,row.itemText,sourceSheet):null;
       const col=sub?blindMatch.col:actionRowColumn(row);
       if(!source||!target) return {ok:false,text:'名字没识别全'};
       if(!col) return {ok:false,text:'没找到谷子'};
-      const positions=sub?blindMatch.positions:(allocations[col.id]||[]).map((value,index)=>{
-        if(normalizeDispatchKey(value)!==normalizeDispatchKey(source)) return -1;
-        return index;
-      }).filter(index=>index>=0);
-      const currentSheet=sheets.find(sheet=>sheet.id===activeSheetId)||{}, transferSheet={...currentSheet,allocations,matrixBlindSubCells};
-      const eligible=positions.filter(index=>![col,...(col.comboMembers||[])].some(member=>normalizeDispatchKey(allocations[member.id]?.[index])===normalizeDispatchKey(source)&&dispatchShipmentFor(transferSheet,member,index,source,matrixItemDisplayName(member,index,matrixBlindSubCells||{}))));
-      const available=eligible.length, skipped=positions.length-available;
+      if(normalizeDispatchKey(source)===normalizeDispatchKey(target))return {ok:false,text:'转出和接单 CN 不能相同'};
+      const currentSheet=sheets.find(sheet=>sheet.id===activeSheetId)||{}, transferSheet=sourceSheet||{...currentSheet,allocations,matrixBlindSubCells};
+      const {eligible,skipped}=transferEligiblePositions(transferSheet,col,source,sub),available=eligible.length;
       if(!available) return {ok:false,text:skipped?`没有可转的未发货排位（已跳过 ${skipped} 个已发货）`:sub?`没有找到 ${source} 的 ${sub}`:`没有找到 ${source}`};
       if(available<qty) return {ok:false,text:`未发货仅 ${available} 个${skipped?`，已跳过 ${skipped} 个已发货`:''}`};
       const rows=eligible.slice(-qty), affected=rows.map(index=>index+1);
       return {ok:true,text:`${sub?sub+' · ':''}第${affected.join('、')}行 → ${target}${skipped?`（跳过已发货 ${skipped} 个）`:''}`,col,qty,rows,positions:affected,sub};
     }
-    function swapRowCheck(row){
+    function swapRowCheck(row,sourceSheet=null){
       const source=String(row.source||'').trim(), target=String(row.target||'').trim(), sub=String(row.sub||'').trim(), targetSub=String(row.targetSub||'').trim(), col=columns.find(isBlindColumn);
       if(!source||!target||!sub||!targetSub) return {ok:false,text:'换赏名字或结果没识别全'};
       if(!col) return {ok:false,text:'没找到盲抽列'};
-      const sourceIndex=(allocations[col.id]||[]).findIndex((value,index)=>normalizeDispatchKey(value)===normalizeDispatchKey(source)&&String(matrixBlindSubCells[matrixBoughtKey(col.id,index)]||'').trim()===sub);
-      const targetIndex=(allocations[col.id]||[]).findIndex((value,index)=>normalizeDispatchKey(value)===normalizeDispatchKey(target)&&String(matrixBlindSubCells[matrixBoughtKey(col.id,index)]||'').trim()===targetSub);
+      const names=sourceSheet?.allocations||allocations,blind=sourceSheet?.matrixBlindSubCells||matrixBlindSubCells;
+      const sourceIndex=(names[col.id]||[]).findIndex((value,index)=>normalizeDispatchKey(value)===normalizeDispatchKey(source)&&String(blind[matrixBoughtKey(col.id,index)]||'').trim()===sub);
+      const targetIndex=(names[col.id]||[]).findIndex((value,index)=>normalizeDispatchKey(value)===normalizeDispatchKey(target)&&String(blind[matrixBoughtKey(col.id,index)]||'').trim()===targetSub);
       if(sourceIndex<0) return {ok:false,text:`没找到 ${source} 的 ${sub}`};
       if(targetIndex<0) return {ok:false,text:`没找到 ${target} 的 ${targetSub}`};
       return {ok:true,text:`${source} ${sub} ⇄ ${target} ${targetSub}`,col,sourceIndex,targetIndex,sub,targetSub};
     }
     function renderTransferPreview(){
+      const draft=buildTransferSelectionDraft();
       $('transferPreviewTableBody').innerHTML=transferPreviewRows.map((row,index)=>{
-        const check=transferRowCheck(row);
+        const check=draft.checks[index].check;
         const itemValue=row.mode==='swap'?`${row.sub||''} ⇄ ${row.targetSub||''}`:(row.sub?`${row.itemText||'盲抽'} ${row.sub}`:row.itemText);
         return `<tr><td>${index+1}</td><td><input type="text" class="action-preview-input" data-transfer-id="${row.id}" data-transfer-field="source" value="${escapeAttr(row.source)}"></td><td><input type="text" class="action-preview-input" data-transfer-id="${row.id}" data-transfer-field="itemText" value="${escapeAttr(itemValue)}"></td><td><input type="text" inputmode="numeric" pattern="[0-9]*" class="action-preview-input action-preview-qty" data-transfer-id="${row.id}" data-transfer-field="qty" value="${row.qty}"></td><td><input type="text" class="action-preview-input" data-transfer-id="${row.id}" data-transfer-field="target" value="${escapeAttr(row.target)}"></td><td class="${check.ok?'transfer-ok':'transfer-bad'}">${escapeHtml(check.text)}</td><td><button class="btn-danger btn-mini" data-remove-transfer="${row.id}">删除</button></td></tr>`;
       }).join('');
-      $('confirmTransferBtn').disabled=!transferPreviewRows.length||transferPreviewRows.some(row=>!transferRowCheck(row).ok);
+      $('confirmTransferBtn').disabled=!transferPreviewRows.length||draft.checks.some(entry=>!entry.check.ok);
       $('restoreTransferAutoBtn').disabled=!transferPreviewRows.length;
     }
     function buildTransferMatrixPreview(){
-      const preview=deepClone(allocations);
-      const transferCells=[];
-      const blindSubCells=deepClone(matrixBlindSubCells);
-      transferPreviewRows.forEach(row=>{
-        const check=transferRowCheck(row);
-        if(!check.ok) return;
-        if(row.mode==='swap'){
-          blindSubCells[matrixBoughtKey(check.col.id,check.sourceIndex)]=check.targetSub;
-          blindSubCells[matrixBoughtKey(check.col.id,check.targetIndex)]=check.sub;
-          transferCells.push({col:check.col.id,row:check.sourceIndex,from:`${check.source||row.source} ${check.sub}`,to:check.targetSub});
-          transferCells.push({col:check.col.id,row:check.targetIndex,from:`${check.target||row.target} ${check.targetSub}`,to:check.sub});
-          return;
-        }
-        const col=check.col, source=String(row.source||'').trim(), target=String(row.target||'').trim(), qty=check.qty;
-        if(!col||!source||!target) return;
-        if(!Array.isArray(preview[col.id])) preview[col.id]=deepClone(allocations[col.id]||[]);
-        const arr=preview[col.id]||(preview[col.id]=[]), positions=Array.isArray(check.rows)?check.rows:arr.map((value,index)=>normalizeDispatchKey(value)===normalizeDispatchKey(source)&&(check.sub?String(blindSubCells[matrixBoughtKey(col.id,index)]||'').trim()===check.sub:true)?index:-1).filter(index=>index>=0).slice(-qty);
-        if(positions.length<qty) return;
-        positions.forEach(index=>{ transferCells.push({col:col.id,row:index,from:source,to:target}); arr[index]=target; });
-      });
-      return {allocations:preview,highlights:{transferCells,blindSubCells}};
+      const draft=buildTransferSelectionDraft();
+      return {allocations:draft.sheet.allocations,highlights:{transferCells:draft.transferCells,blindSubCells:draft.sheet.matrixBlindSubCells}};
     }
     function showTransferMatrixPreview(label='转单模拟结果'){
       const preview=buildTransferMatrixPreview(); showMatrixPreview(preview.allocations,label,preview.highlights);
@@ -11227,11 +11238,11 @@ body.export-rendering .cart-count{ font-size:28px; }
           sheet.matrixBlindSubCells[matrixBoughtKey(check.col.id,check.sourceIndex)]=check.targetSub;sheet.matrixBlindSubCells[matrixBoughtKey(check.col.id,check.targetIndex)]=check.sub;
           continue;
         }
-        const from=String(row.source||'').trim(),to=String(row.target||'').trim(),fromKey=normalizeDispatchKey(from),toKey=normalizeDispatchKey(to);
+        const fromKey=normalizeDispatchKey(row.source),toKey=normalizeDispatchKey(row.target);
+        const from=(sheet.allocations[check.col.id]||[]).find(name=>String(name||'').trim()&&normalizeDispatchKey(name)===fromKey)?.trim()||String(row.source||'').trim(),to=String(row.target||'').trim();
         if(!fromKey||!toKey||fromKey===toKey)throw new Error('转出和接单 CN 必须不同');
         const col=check.col,arr=sheet.allocations[col.id]||[],qty=Math.max(1,check.qty||row.qty||1);
-        const candidates=arr.map((name,index)=>String(name||'').trim()===from&&(!check.sub||String(sheet.matrixBlindSubCells?.[matrixBoughtKey(col.id,index)]||'').trim()===check.sub)?index:-1).filter(index=>index>=0);
-        const eligible=candidates.filter(index=>![col,...(col.comboMembers||[])].some(member=>normalizeDispatchKey(sheet.allocations[member.id]?.[index])===fromKey&&dispatchShipmentFor(sheet,member,index,from,matrixItemDisplayName(member,index,sheet.matrixBlindSubCells||{}))));
+        const {candidates,eligible}=transferEligiblePositions(sheet,col,from,check.sub||'');
         const positions=eligible.slice(-qty);if(positions.length!==qty)throw new Error(`${from} 的 ${col.name} 未发货数量不足（可转 ${eligible.length} 个，已发货 ${candidates.length-eligible.length} 个已跳过），请重新预览`);
         const records=recordsForSheet(sheet),source=records.find(r=>r.key===fromKey),target=records.find(r=>r.key===toKey);
         if(source?.historyUnknown||target?.historyUnknown)throw new Error('转单双方有只保存完成标记的旧收退补记录，请先在“收退补流水”核对历史金额');
@@ -11249,7 +11260,7 @@ body.export-rendering .cart-count{ font-size:28px; }
         transferFees=intlPlan.fees;transferFeeIdSeed=intlPlan.nextId;
         const internationalCarry=new Map();
         positions.forEach(index=>[col,...(col.comboMembers||[])].forEach(member=>{
-          if(String(sheet.allocations[member.id]?.[index]||'').trim()!==from)return;
+          if(normalizeDispatchKey(sheet.allocations[member.id]?.[index])!==fromKey)return;
           const item=matrixItemDisplayName(member,index,sheet.matrixBlindSubCells||{}),date=String(logisticsCellMark(member,index,from,sheet.matrixChinaCells||{},sheet.allocations)||'');
           const intl=dispatchInternationalState({...sheet,dispatchInternationalExempt:false},date,fromKey,member,index,from,item,extraFees,extraFeeArchives);
           const movedPaid=intlPlan.clearance.get(matrixBoughtKey(col.id,index));
@@ -11258,7 +11269,7 @@ body.export-rendering .cart-count{ font-size:28px; }
         positions.forEach(index=>{
           arr[index]=to;
           const columns=[col,...(col.comboMembers||[])];
-          columns.forEach(member=>{const key=matrixBoughtKey(member.id,index);if(member.id!==col.id&&String(sheet.allocations[member.id]?.[index]||'').trim()===from)sheet.allocations[member.id][index]=to;if(normalizeDispatchKey(sheet.matrixBoughtCells?.[key])===fromKey)sheet.matrixBoughtCells[key]=to;if(normalizeDispatchKey(sheet.secondPriceCellPrices?.[key]?.person)===fromKey)sheet.secondPriceCellPrices[key].person=to;});
+          columns.forEach(member=>{const key=matrixBoughtKey(member.id,index);if(member.id!==col.id&&normalizeDispatchKey(sheet.allocations[member.id]?.[index])===fromKey)sheet.allocations[member.id][index]=to;if(normalizeDispatchKey(sheet.matrixBoughtCells?.[key])===fromKey)sheet.matrixBoughtCells[key]=to;if(normalizeDispatchKey(sheet.secondPriceCellPrices?.[key]?.person)===fromKey)sheet.secondPriceCellPrices[key].person=to;});
           // Carry only verified payment/no-fee status for these exact pieces.
           columns.forEach(member=>{const key=matrixBoughtKey(member.id,index),carry=internationalCarry.get(key);if(carry){sheet.dispatchInternationalExemptCells=sheet.dispatchInternationalExemptCells||{};sheet.dispatchInternationalExemptCells[key]=carry;}else if(sheet.dispatchInternationalExemptCells)delete sheet.dispatchInternationalExemptCells[key];});
         });
@@ -11285,7 +11296,7 @@ body.export-rendering .cart-count{ font-size:28px; }
         $('transferPreviewStatus').textContent='正式排单在预览后发生过变化，已重新检查并刷新下方预览，请核对后再次确认。';
         $('transferPreviewStatus').style.color='var(--warn)'; $('transferPreviewPanel').scrollIntoView({behavior:'smooth',block:'start'}); return;
       }
-      const checks=transferPreviewRows.map(row=>({row,check:transferRowCheck(row)}));
+      const checks=buildTransferSelectionDraft().checks;
       if(!checks.length||checks.some(item=>!item.check.ok)){ alert('还有没识别清楚的转单，请先在预览里修改'); return; }
       captureActiveSheet();const original=sheets.find(s=>s.id===activeSheetId),originalId=activeSheetId,signature=JSON.stringify(original),transferContext=JSON.stringify({syncCode,extraFees,extraFeeArchives,extraFeeIdSeed});
       let plan;
