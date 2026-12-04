@@ -1488,6 +1488,14 @@ body.sheet-types-open{overflow:hidden;}
 .international-workflow-heading h2{margin:0!important;}
 .international-workflow-heading>span{color:var(--muted);font-size:11px;line-height:1.6;}
 .international-workflow-steps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;}
+.intl-bulk-weight-tools{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:10px;border:1px solid var(--line);border-radius:10px;background:#fff;margin-bottom:8px;}
+.intl-bulk-weight-tools label{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:0;}
+.intl-bulk-weight-tools input[data-weight-bulk-value]{width:110px;min-width:0;box-sizing:border-box;}
+.intl-bulk-weight-tools button{min-height:40px;}
+.intl-bulk-weight-tools [data-weight-bulk-status]{flex-basis:100%;}
+.intl-weight-choice{display:flex;gap:8px;align-items:center;min-height:40px;min-width:0;overflow-wrap:anywhere;margin:0;cursor:pointer;}
+.intl-weight-choice input[data-bulk-weight-select]{width:18px!important;height:18px;min-width:18px;flex:0 0 18px;margin:0;padding:0!important;}
+@media(max-width:620px){.intl-bulk-weight-tools label{flex-basis:100%;}.intl-bulk-weight-tools [data-weight-apply]{width:100%;}.intl-bulk-weight-tools button{min-height:44px;}}
 .international-workflow-steps button{min-height:44px;min-width:0;padding:9px 10px;border:1px solid var(--line);border-radius:10px;background:#faf8fb;color:var(--muted);font-family:inherit;font-size:12px;font-weight:650;line-height:1.5;white-space:normal;overflow-wrap:anywhere;cursor:pointer;touch-action:manipulation;}
 .international-workflow-steps button[aria-pressed=true]{background:#fff0f5;border-color:#e5a9bd;color:#b5365b;}
 @media(max-width:620px){.international-workflow-steps{gap:5px;}.international-workflow-steps button{padding:8px 4px;font-size:10px;}.international-workflow-heading{gap:5px;margin-bottom:8px;}}
@@ -3483,6 +3491,26 @@ body.export-rendering .cart-count{ font-size:28px; }
     function appConfirm(message,title='请确认',okText='确定'){ return appDialog({message,title,okText,cancelText:'取消'}); }
     function appAlert(message,title='提示'){ return appDialog({message,title,okText:'知道了',cancelText:null}); }
     function appPrompt(message,value='',title='请输入',okText='确定'){ return appDialog({message,title,okText,cancelText:'取消',input:true,value}); }
+    function attachIntlBulkWeightEditor(root,{onApply=()=>{},isCurrent=()=>true}={}){
+      if(root.intlBulkWeightCleanup)root.intlBulkWeightCleanup();
+      const tools=document.createElement('div');tools.className='intl-bulk-weight-tools';
+      tools.innerHTML='<button type="button" class="btn-ghost" data-weight-select-all>全选</button><button type="button" class="btn-ghost" data-weight-select-none>全不选</button><label>统一每件重量（g）<input type="text" inputmode="decimal" data-weight-bulk-value placeholder="例如 20.5" aria-label="统一每件重量（克）"></label><button type="button" class="btn-primary" data-weight-apply disabled>应用到勾选谷子</button><span class="hint" data-weight-bulk-status>已选 0 款，仅修改本次重量草稿</span>';
+      root.prepend(tools);
+      const rows=()=>[...root.querySelectorAll('[data-intl-weight-row]')],input=tools.querySelector('[data-weight-bulk-value]'),apply=tools.querySelector('[data-weight-apply]'),status=tools.querySelector('[data-weight-bulk-status]');
+      const selected=()=>rows().filter(row=>row.querySelector('[data-bulk-weight-select]')?.checked);
+      const valid=()=>/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(input.value.trim())&&Number.isFinite(Number(input.value))&&Number(input.value)>=0;
+      const update=()=>{const count=selected().length;apply.disabled=!count||!valid();status.textContent='已选 '+count+' 款，仅修改本次重量草稿';};
+      tools.querySelector('[data-weight-select-all]').addEventListener('click',()=>{rows().forEach(row=>row.querySelector('[data-bulk-weight-select]').checked=true);update();});
+      tools.querySelector('[data-weight-select-none]').addEventListener('click',()=>{rows().forEach(row=>row.querySelector('[data-bulk-weight-select]').checked=false);update();});
+      const change=e=>{if(e.target.matches('[data-bulk-weight-select]'))update();};root.addEventListener('change',change);root.intlBulkWeightCleanup=()=>root.removeEventListener('change',change);input.addEventListener('input',update);
+      apply.addEventListener('click',()=>{
+        if(!isCurrent()){status.textContent='批次或页面已变化，请重新勾选，未修改重量';return;}
+        const chosen=selected();if(!chosen.length||!valid()){update();return;}
+        chosen.forEach(row=>{row.querySelector('[data-bulk-weight-value]').value=input.value.trim();});onApply();
+        status.textContent='已将 '+chosen.length+' 款的每件重量设为 '+input.value.trim()+'g；未勾选的不变';
+      });
+      update();
+    }
     function appFactorTablePrompt(items,factors,{title='修改分摊依据',label='重量(g)'}={}){
       return new Promise(resolve=>{
         const overlay=$('appConfirmOverlay'), card=overlay.querySelector('.app-confirm-card'), ok=$('appConfirmOk'), cancel=$('appConfirmCancel');
@@ -3492,7 +3520,9 @@ body.export-rendering .cart-count{ font-size:28px; }
         $('appConfirmMessage').textContent='一次性修改这批谷子的分摊依据。留空会按 0 计算。';
         ok.textContent='确认修改'; cancel.textContent='取消'; cancel.style.display='';
         const body=document.createElement('div'); body.className='app-dialog-body';
-        body.innerHTML=`<div class="app-table-input-wrap"><table class="app-table-input"><thead><tr><th>谷子</th><th style="width:86px;">件数</th><th style="width:180px;">${escapeHtml(label)}</th></tr></thead><tbody>${items.map(item=>`<tr><td>${escapeHtml(item.name)}</td><td>${escapeHtml(String(item.qty||0))}</td><td><input type="text" inputmode="decimal" data-factor-item="${escapeAttr(item.name)}" value="${escapeAttr(fmtNum(factors[item.name]||0))}"></td></tr>`).join('')}</tbody></table></div>`;
+        const bulkWeight=/重量|克重/.test(label);
+        body.innerHTML=`<div class="app-table-input-wrap"><table class="app-table-input"><thead><tr><th>谷子</th><th style="width:86px;">件数</th><th style="width:180px;">${escapeHtml(label)}</th></tr></thead><tbody>${items.map(item=>`<tr${bulkWeight?' data-intl-weight-row':''}><td>${bulkWeight?`<label class="intl-weight-choice"><input type="checkbox" data-bulk-weight-select aria-label="选择 ${escapeAttr(item.name)}">${escapeHtml(item.name)}</label>`:escapeHtml(item.name)}</td><td>${escapeHtml(String(item.qty||0))}</td><td><input type="text" inputmode="decimal" ${bulkWeight?'data-bulk-weight-value ':''}data-factor-item="${escapeAttr(item.name)}" value="${escapeAttr(fmtNum(factors[item.name]||0))}"></td></tr>`).join('')}</tbody></table></div>`;
+        if(bulkWeight)attachIntlBulkWeightEditor(body);
         $('appConfirmMessage').insertAdjacentElement('afterend',body);
         overlay.hidden=false; overlay.style.display='grid';
         const finish=result=>{ overlay.hidden=true; overlay.style.display='none'; ok.removeEventListener('click',accept); cancel.removeEventListener('click',reject); overlay.removeEventListener('click',backdrop); document.removeEventListener('keydown',keyboard); body.remove(); card.classList.remove('wide'); cancel.style.display=''; resolve(result); };
@@ -7927,6 +7957,7 @@ body.export-rendering .cart-count{ font-size:28px; }
     }
     function renderIntlFactors(){
       const batch=selectedIntlBatch(), mode=$('intlSplitMode').value, list=$('intlFactorList'); intlSplitPreviewRows=[]; $('intlSplitPreview').innerHTML='';
+      if(list.intlBulkWeightCleanup){list.intlBulkWeightCleanup();list.intlBulkWeightCleanup=null;}
       if($('intlPackagingSplitLabel')) $('intlPackagingSplitLabel').hidden=mode!=='weight';
       if(!batch){ list.innerHTML=''; $('intlSplitTip').textContent='选择批次并填写分摊依据。'; return; }
       if(mode==='head'){ list.innerHTML=''; $('intlSplitTip').textContent=`按人头平均：本批共 ${batch.people.size} 人。填写本批国际运费后，下方会自动生成收款表。`; scheduleIntlSplitCalculation(); return; }
@@ -7934,7 +7965,11 @@ body.export-rendering .cart-count{ font-size:28px; }
       const draft=loadIntlDraft(batch.id);
       const draftFactors=draft&&draft.factors&&typeof draft.factors==='object'?draft.factors:{};
       $('intlSplitTip').textContent=`填写${unit}后会自动生成下方收款表；相同谷子会自动乘以件数。`+(mode==='weight'?'整箱总重减去商品净重就是箱子重量，可按本批人数均分或按商品重量占比分摊；商品重量仍各算各的。':'');
-      list.innerHTML=[...batch.items.entries()].map(([item,qty])=>`<div class="intl-factor-row"><b>${escapeHtml(item)}</b><input type="text" inputmode="decimal" data-intl-factor="${escapeAttr(item)}" value="${escapeAttr(draftFactors[item]??'1')}"><small>${qty} 件 · ${unit}</small></div>`).join('');
+      list.innerHTML=[...batch.items.entries()].map(([item,qty])=>`<div class="intl-factor-row"${mode==='weight'?' data-intl-weight-row':''}>${mode==='weight'?`<label class="intl-weight-choice"><input type="checkbox" data-bulk-weight-select aria-label="选择 ${escapeAttr(item)}"><b>${escapeHtml(item)}</b></label>`:`<b>${escapeHtml(item)}</b>`}<input type="text" inputmode="decimal" ${mode==='weight'?'data-bulk-weight-value ':''}data-intl-factor="${escapeAttr(item)}" value="${escapeAttr(draftFactors[item]??'1')}"><small>${qty} 件 · ${unit}</small></div>`).join('');
+      if(mode==='weight'){
+        const batchId=batch.id,workspace=String(activeWorkspaceId||syncCode||'local');
+        attachIntlBulkWeightEditor(list,{onApply:()=>{saveIntlDraft();scheduleIntlSplitCalculation();},isCurrent:()=>String($('intlBatchSelect').value)===String(batchId)&&$('intlSplitMode').value==='weight'&&workspace===String(activeWorkspaceId||syncCode||'local')});
+      }
       scheduleIntlSplitCalculation();
     }
     function renderIntlSplitPreview(batch,rows,meta){
