@@ -4339,16 +4339,42 @@ body.export-rendering .cart-count{ font-size:28px; }
       return {changes,localSummary:summary(local),cloudSummary:summary(cloud),identityCollision};
     }
     async function showRealtimeHeldDifferences(entry,local,cloud,report){
-      let selected='';const pending=appDialog({title:'同步差异：'+entry.name,message:'本机：'+report.localSummary+'\n云端：'+report.cloudSummary+'\n'+(report.identityCollision?'警告：同一 ID 疑似对应不同排单。禁止直接覆盖，请先下载双方备份，分别保留。':'请先查看差异，再明确选择。默认不覆盖任何内容。其他正常修改继续同步。'),okText:'应用明确选择',cancelText:'暂不处理'});
+      let selected='';const pending=appDialog({title:'同步差异：'+entry.name,message:'本机：'+report.localSummary+'\n云端：'+report.cloudSummary+'\n'+(report.identityCollision?'同一 ID 疑似对应不同排单，禁止互相覆盖。可明确选择保留双方为不同表：云端原表不动，本机这张分配新 ID，所有表内账目、名单和到货发货原样保留。':'请先查看差异，再明确选择。默认不覆盖任何内容。其他正常修改继续同步。'),okText:'应用明确选择',cancelText:'暂不处理'});
       const overlay=$('appConfirmOverlay'),card=overlay.querySelector('.app-confirm-card'),ok=$('appConfirmOk'),body=document.createElement('div');body.className='app-dialog-body';body.style.cssText='display:block;flex:1 1 auto;overflow:auto;';card.classList.add('wide');
       const labels={columns:'谷子列／价格设置',allocations:'CN 名单',paymentPaid:'谷款已收',sharePaymentPaid:'均摊已收',matrixBoughtCells:'买齐标记',matrixChinaCells:'国内到货',matrixIslandCells:'岛内到货',dispatchShippedCells:'已发货',paymentEdits:'收款及金额快照',paymentCashHistory:'真实收退补流水',mergedShareCells:'合并前均摊金额',mergedCellSources:'合并来源',mergeSourceBackups:'原单存档'};
       const tools=document.createElement('div');tools.style.cssText='display:flex;gap:8px;flex-wrap:wrap;margin:8px 0;';const download=document.createElement('button');download.type='button';download.className='btn-ghost';download.textContent='下载双方完整核对备份';download.onclick=()=>downloadBackup({kind:'ggz-sync-review-evidence',entry,local:local||null,cloud:cloud||null},'同步差异-'+entry.name+'.json');tools.append(download);body.append(tools);
       const entries=realtimeHeldFor();if(entries.length>1){const label=document.createElement('label'),select=document.createElement('select');label.textContent='查看其他待核对项（'+entries.length+'） ';select.style.cssText='width:100%;margin:6px 0;';for(const item of entries){const option=document.createElement('option');option.value=JSON.stringify([item.root,item.id]);option.textContent=item.name+' · '+item.root+' #'+item.id;select.append(option);}select.value=JSON.stringify([entry.root,entry.id]);select.onchange=()=>{selected={view:select.value};ok.disabled=false;ok.click();};label.append(select);body.prepend(label);}
-      const controls=document.createElement('div');controls.style.cssText='display:grid;gap:8px;margin:10px 0;';if(!report.identityCollision)for(const [value,label]of [['local','明确保留本机所列差异（按云端原值校验提交）'],['cloud','明确采用云端所列内容（放弃本机对应差异）']]){const row=document.createElement('label'),radio=document.createElement('input');radio.type='radio';radio.name='sync-review-choice';radio.value=value;radio.style.width='auto';radio.onchange=()=>{selected=value;ok.disabled=false;};row.append(radio,document.createTextNode(' '+label));controls.append(row);}body.append(controls);ok.disabled=true;
+      const controls=document.createElement('div');controls.style.cssText='display:grid;gap:8px;margin:10px 0;';for(const [value,label]of report.identityCollision?[['both','保留双方为不同表（本机表用新 ID，云端原表不覆盖）']]:[['local','明确保留本机所列差异（按云端原值校验提交）'],['cloud','明确采用云端所列内容（放弃本机对应差异）']]){const row=document.createElement('label'),radio=document.createElement('input');radio.type='radio';radio.name='sync-review-choice';radio.value=value;radio.style.width='auto';radio.onchange=()=>{selected=value;ok.disabled=false;};row.append(radio,document.createTextNode(' '+label));controls.append(row);}body.append(controls);ok.disabled=true;
       const rows=document.createElement('div');body.append(rows);let shown=0;const more=document.createElement('button');more.type='button';more.className='btn-ghost';body.append(more);
       const format=at=>!at.exists?'（不存在）':JSON.stringify(at.value,null,2);
       const draw=()=>{for(const op of report.changes.slice(shown,shown+30)){const details=document.createElement('details'),title=document.createElement('summary');title.textContent=(labels[op.path[0]]||op.path[0]||'整张记录')+' · '+op.path.slice(1).join('/')+' · '+(op.op==='delete'?'本机删除':op.old_missing?'本机新增':'值不同');details.append(title);for(const [label,value]of [['本机',op.path[0]==='（整张记录）'?{exists:!!local,value:local}:collabPathValue(local||{},op.path)],['云端',op.path[0]==='（整张记录）'?{exists:!!cloud,value:cloud}:collabPathValue(cloud||{},op.path)]]){const heading=document.createElement('b'),pre=document.createElement('pre');heading.textContent=label;pre.textContent=format(value);pre.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto;background:#f7f5fa;padding:8px;font-size:12px;';details.append(heading,pre);}details.style.cssText='border-top:1px solid #e9e0eb;padding:9px 0;';rows.append(details);}shown=Math.min(shown+30,report.changes.length);more.hidden=shown>=report.changes.length;more.textContent='继续显示差异（'+shown+'/'+report.changes.length+'）';};more.onclick=draw;draw();$('appConfirmMessage').after(body);
       try{return await pending?selected:null;}finally{ok.disabled=false;}
+    }
+    function buildRealtimeCollisionSplitPlan(project,remote,entry){
+      if(entry.root!=='sheets')throw new Error('仅支持把不同排单分别保留，不自动拆账目或谷子库');
+      const find=state=>(state.sheets||[]).filter(sheet=>String(sheet.id)===String(entry.id)),a=find(project),b=find(remote);
+      if(a.length!==1||b.length!==1||!realtimeHeldDifferenceReport(entry,a[0],b[0]).identityCollision)throw new Error('撞号排单身份已变化，请重新查看差异');
+      const sameSheet=(x,y)=>{const normalize=s=>{const value=deepClone(s),self=String(value.id);delete value.id;for(const group of Object.values(value.combinedOrderViews||{}))if(Array.isArray(group?.sheetIds))group.sheetIds=group.sheetIds.map(id=>String(id)===self?'#self':id);return value;};return collabStatesEqual(normalize(x),normalize(y));};
+      const existing=(remote.sheets||[]).filter(s=>String(s.id)!==String(entry.id)&&sameSheet(a[0],s));if(existing.length>1)throw new Error('云端已有多张同内容排单，请先查看，未再重复新增');
+      const used=[...(project.sheets||[]),...(remote.sheets||[])],newId=existing[0]?.id??newSheetIdentityId(used),payload=deepClone(project),local=payload.sheets.find(s=>String(s.id)===String(entry.id)),oldId=local.id;
+      const duplicate=payload.sheets.find(s=>String(s.id)===String(newId));if(duplicate&&!sameSheet(local,duplicate))throw new Error('独立编号对应的表已有其他修改，双方保留，请重新查看');
+      if(duplicate)payload.sheets=payload.sheets.filter(s=>s!==duplicate);
+      local.id=newId;
+      // Provenance, original archives and all business fields remain intact.
+      for(const group of Object.values(local.combinedOrderViews||{}))if(Array.isArray(group?.sheetIds))group.sheetIds=group.sheetIds.map(id=>String(id)===String(oldId)?String(newId):id);
+      payload.sheets.push(deepClone(b[0]));payload.sheetIdSeed=Math.max(Number(project.sheetIdSeed)||1,Number(remote.sheetIdSeed)||1,newId+1);
+      const additionalHeld=[],references=[];
+      const remap=value=>{
+        if(!value||typeof value!=='object')return;
+        for(const [key,item]of Object.entries(value)){
+          if(key==='mergeSourceBackups'||key==='sourceSheetId'||key==='singleSheetImport')continue;
+          if(key==='sheetId'&&String(item)===String(oldId)){value[key]=typeof item==='string'?String(newId):newId;references.push(key);}
+          else if(key==='sheetIds'&&Array.isArray(item))value[key]=item.map(id=>{if(String(id)!==String(oldId))return id;references.push(key);return typeof id==='string'?String(newId):newId;});
+          else remap(item);
+        }
+      };
+      for(const root of ['extraFees','extraFeeArchives'])for(const record of payload[root]||[]){const before=JSON.stringify(record);remap(record);if(before!==JSON.stringify(record)&&(remote[root]||[]).some(x=>String(x.id)===String(record.id)))additionalHeld.push({root,id:String(record.id),name:String(record.name||record.person||record.id)+'（表关联待核对）',fields:null});}
+      return {payload,oldId,newId,localName:a[0].name,cloudName:b[0].name,additionalHeld,references:references.length};
     }
     async function resolveRealtimeHeldReview(){
       const code=String(syncCode||'');let entry=realtimeHeldFor(code)[0];if(!entry)return;
@@ -4366,12 +4392,24 @@ body.export-rendering .cart-count{ font-size:28px; }
         clearEqualRealtimeHeld(current.uiCloud,remote.state,code);entry=realtimeHeldFor(code)[0];if(!entry){syncCollabUI();setCollabStatus('本机与云端待核对内容已一致，已清除过期待核对标记','ok');return;}
         let local,cloud,report,answer;const id=x=>String(x?.[entry.root==='itemCatalog'?'catalogId':'id']??x?.id);
         while(true){const entityId=x=>String(x?.[entry.root==='itemCatalog'?'catalogId':'id']??x?.id);local=entry.root==='$project'?(Object.prototype.hasOwnProperty.call(current.uiCloud,entry.id)?{[entry.id]:current.uiCloud[entry.id]}:{}):(current.uiCloud[entry.root]||[]).find(x=>entityId(x)===entry.id);cloud=entry.root==='$project'?(Object.prototype.hasOwnProperty.call(remote.state,entry.id)?{[entry.id]:remote.state[entry.id]}:{}):(remote.state[entry.root]||[]).find(x=>entityId(x)===entry.id);report=realtimeHeldDifferenceReport(entry,local,cloud);answer=await showRealtimeHeldDifferences(entry,local,cloud,report);if(answer?.view){const key=JSON.parse(answer.view);entry=realtimeHeldFor(code).find(x=>x.root===key[0]&&x.id===key[1]);if(!entry)throw new Error('待核对列表已变化，请重新打开');continue;}break;}
-        if(!answer)return;if(report.identityCollision)throw new Error('同一编号疑似属于不同排单，禁止覆盖，双方数据均保留');
+        if(!answer)return;if(report.identityCollision&&answer!=='both')throw new Error('同一编号疑似属于不同排单，禁止覆盖，双方数据均保留');
+        let split=null;
+        if(answer==='both'){
+          if(!report.identityCollision)throw new Error('当前不是不同表撞号，请重新查看');
+          split=buildRealtimeCollisionSplitPlan(current.uiCloud,remote.state,entry);
+          if(!await appConfirm('将「'+split.localName+'」分配新编号，云端「'+split.cloudName+'」保留原编号，两张表同时保留。\n两张表内的钱、名单、到货发货和原单存档不合并、不回退。\n本机关联记录的表编号随本机表移动，金额和已收状态不改。'+(split.additionalHeld.length?'\n其中 '+split.additionalHeld.length+' 项关联记录在云端也存在，将保留本机并单独列为待核对，不覆盖云端账目。':'')+'\n操作前会下载双方完整备份。','保留两张不同的排单','下载备份并保留双方'))return;
+        }
         const verified=await readCollabPublication(getCloudClient(code),code);
         if(code!==String(syncCode||'')||current.revision!==localRevision||Number(verified?.revision)!==Number(remote.revision)||!collabStatesEqual(verified?.state,remote.state))throw new Error('确认期间有新修改，未应用，请重新核对');
-        const desired=deepClone(current.uiCloud);if(answer==='cloud'&&entry.root==='$project'){if(Object.prototype.hasOwnProperty.call(remote.state,entry.id))desired[entry.id]=deepClone(remote.state[entry.id]);else delete desired[entry.id];}else if(answer==='cloud'){const list=desired[entry.root]||[],index=list.findIndex(x=>id(x)===entry.id);if(cloud){if(index>=0){if(entry.paths?.length){copyRealtimeConflictPaths(list[index],cloud,entry.paths);}else if(entry.fields?.length){for(const field of entry.fields){if(Object.prototype.hasOwnProperty.call(cloud,field))list[index][field]=deepClone(cloud[field]);else delete list[index][field];}}else list[index]=deepClone(cloud);}else list.push(deepClone(cloud));}else if(index>=0)list.splice(index,1);}
+        const desired=split?split.payload:deepClone(current.uiCloud);if(answer==='cloud'&&entry.root==='$project'){if(Object.prototype.hasOwnProperty.call(remote.state,entry.id))desired[entry.id]=deepClone(remote.state[entry.id]);else delete desired[entry.id];}else if(answer==='cloud'){const list=desired[entry.root]||[],index=list.findIndex(x=>id(x)===entry.id);if(cloud){if(index>=0){if(entry.paths?.length){copyRealtimeConflictPaths(list[index],cloud,entry.paths);}else if(entry.fields?.length){for(const field of entry.fields){if(Object.prototype.hasOwnProperty.call(cloud,field))list[index][field]=deepClone(cloud[field]);else delete list[index][field];}}else list[index]=deepClone(cloud);}else list.push(deepClone(cloud));}else if(index>=0)list.splice(index,1);}
         if(!recordLocalSnapshot('局部同步核对选择前',true))throw new Error('本机快照保存失败，未应用');
-        const oldEntries=realtimeHeldScopes.entries;realtimeHeldScopes.entries=oldEntries.filter(x=>x!==entry);try{persistRealtimeHeld();if(!installCollabState(desired))throw new Error('本机正在编辑，未应用');}catch(error){realtimeHeldScopes.entries=oldEntries;persistRealtimeHeld();throw error;}
+        const oldEntries=realtimeHeldScopes.entries,oldActive=typeof activeSheetId==='undefined'?null:activeSheetId;realtimeHeldScopes.entries=oldEntries.filter(x=>x!==entry);
+        if(split)for(const added of split.additionalHeld){realtimeHeldScopes.entries=realtimeHeldScopes.entries.filter(x=>x.root!==added.root||x.id!==added.id);realtimeHeldScopes.entries.push(added);}
+        try{
+          if(split){downloadBackup({kind:'ggz-id-collision-split-backup',local:current.local,cloud:remote.state,oldId:split.oldId,newId:split.newId},'撞号分表前-双方完整备份.json');if(String(oldActive)===String(split.oldId))activeSheetId=split.newId;}
+          persistRealtimeHeld();if(isColumnListEditing()||!installCollabState(desired))throw new Error('本机正在编辑，未应用');
+          if(split&&typeof persistLocalState==='function'&&persistLocalState()==='failed')throw new Error('分表后本机保存失败，已保留备份并恢复原内容');
+        }catch(error){realtimeHeldScopes.entries=oldEntries;persistRealtimeHeld();if(split){if(oldActive!==null)activeSheetId=oldActive;installCollabState(current.local);}throw error;}
         collabNeedsSend=collabDiff(collabBaseline,maskRealtimeHeld(desired,collabBaseline)).length>0;rememberRealtimePending(code,collabNeedsSend);syncCollabUI();setCollabStatus(collabNeedsSend?'所选局部修改正在同步':'其他修改已同步','ok');
       }catch(error){await appAlert('本项尚未处理：'+error.message+'。本机内容保留。'+(collabEnabled?'其他无冲突修改继续同步。':'实时协作尚未连接，未声称已上传。'));}
       finally{collabPolling=false;cloudBusy=false;if(collabEnabled&&collabNeedsSend)scheduleCollabSync();}
