@@ -4069,7 +4069,7 @@ body.export-rendering .cart-count{ font-size:28px; }
       return raw||'未知错误';
     }
     function syncCollabUI(){
-      const review=$('resolveRealtimeReviewBtn');if(review){const held=typeof realtimeHeldFor==='function'?realtimeHeldFor():[];review.hidden=(!pendingRealtimeReview||pendingRealtimeReview.code!==syncCode)&&!held.length;review.textContent=held.length?'查看待核对项（其他修改继续同步）':'核对未同步修改';}
+      const review=$('resolveRealtimeReviewBtn');if(review){const held=typeof realtimeHeldFor==='function'?realtimeHeldFor():[];review.hidden=(!pendingRealtimeReview||pendingRealtimeReview.code!==syncCode)&&!held.length;review.textContent=held.length?(collabEnabled?'查看待核对项（其他修改继续同步）':'恢复连接并查看待核对项'):'核对未同步修改';}
       $('startCollabBtn').disabled=collabEnabled||collabConnecting||!syncCode;
       $('startCollabBtn').hidden=collabEnabled;
       $('startCollabBtn').textContent=restoredSnapshotPendingUpload?'核对并恢复同步':'重试连接';
@@ -4352,11 +4352,17 @@ body.export-rendering .cart-count{ font-size:28px; }
     }
     async function resolveRealtimeHeldReview(){
       const code=String(syncCode||'');let entry=realtimeHeldFor(code)[0];if(!entry)return;
+      if(!collabEnabled){if(!await startCollab(false)||code!==String(syncCode||'')||!collabEnabled)return;entry=realtimeHeldFor(code)[0];if(!entry)return;}
       if(cloudBusy||collabSending||collabPolling){await appAlert('正常同步正在进行，请稍后查看待核对项。');return;}
-      cloudBusy=true;
+      cloudBusy=true;collabPolling=true;
       try{
-        const current=await stableRealtimeSnapshot(code),remote=await readCollabPublication(getCloudClient(code),code);
-        if(!remote||Number(remote.revision)!==Number(collabRevision)||!collabStatesEqual(remote.state,collabBaseline))throw new Error('云端有新更新，请等自动同步接收后再查看；其他修改继续同步。');
+        let current=await stableRealtimeSnapshot(code);const remote=await readCollabPublication(getCloudClient(code),code);
+        if(!remote?.state||!collabBaseline||Number(remote.revision)<Number(collabRevision))throw new Error('暂未取得可验证的最新协作版本，请稍后重试，未应用任何选择');
+        if(Number(remote.revision)!==Number(collabRevision)||!collabStatesEqual(remote.state,collabBaseline)){
+          const prepared=await prepareRealtimeResponse({out_state:remote.state,out_revision:remote.revision},current.cloud,code,collabBaseline);
+          if(!acceptRealtimeResult(prepared,code)||!collabEnabled)throw new Error('本机正在编辑或出现新的待核对内容，已保留当前数据');
+          current=await stableRealtimeSnapshot(code);
+        }
         clearEqualRealtimeHeld(current.uiCloud,remote.state,code);entry=realtimeHeldFor(code)[0];if(!entry){syncCollabUI();setCollabStatus('本机与云端待核对内容已一致，已清除过期待核对标记','ok');return;}
         let local,cloud,report,answer;const id=x=>String(x?.[entry.root==='itemCatalog'?'catalogId':'id']??x?.id);
         while(true){const entityId=x=>String(x?.[entry.root==='itemCatalog'?'catalogId':'id']??x?.id);local=entry.root==='$project'?(Object.prototype.hasOwnProperty.call(current.uiCloud,entry.id)?{[entry.id]:current.uiCloud[entry.id]}:{}):(current.uiCloud[entry.root]||[]).find(x=>entityId(x)===entry.id);cloud=entry.root==='$project'?(Object.prototype.hasOwnProperty.call(remote.state,entry.id)?{[entry.id]:remote.state[entry.id]}:{}):(remote.state[entry.root]||[]).find(x=>entityId(x)===entry.id);report=realtimeHeldDifferenceReport(entry,local,cloud);answer=await showRealtimeHeldDifferences(entry,local,cloud,report);if(answer?.view){const key=JSON.parse(answer.view);entry=realtimeHeldFor(code).find(x=>x.root===key[0]&&x.id===key[1]);if(!entry)throw new Error('待核对列表已变化，请重新打开');continue;}break;}
@@ -4367,8 +4373,8 @@ body.export-rendering .cart-count{ font-size:28px; }
         if(!recordLocalSnapshot('局部同步核对选择前',true))throw new Error('本机快照保存失败，未应用');
         const oldEntries=realtimeHeldScopes.entries;realtimeHeldScopes.entries=oldEntries.filter(x=>x!==entry);try{persistRealtimeHeld();if(!installCollabState(desired))throw new Error('本机正在编辑，未应用');}catch(error){realtimeHeldScopes.entries=oldEntries;persistRealtimeHeld();throw error;}
         collabNeedsSend=collabDiff(collabBaseline,maskRealtimeHeld(desired,collabBaseline)).length>0;rememberRealtimePending(code,collabNeedsSend);syncCollabUI();setCollabStatus(collabNeedsSend?'所选局部修改正在同步':'其他修改已同步','ok');
-      }catch(error){await appAlert('本项尚未处理：'+error.message+'。本机内容保留，其他正常修改继续同步。');}
-      finally{cloudBusy=false;if(collabEnabled&&collabNeedsSend)scheduleCollabSync();}
+      }catch(error){await appAlert('本项尚未处理：'+error.message+'。本机内容保留。'+(collabEnabled?'其他无冲突修改继续同步。':'实时协作尚未连接，未声称已上传。'));}
+      finally{collabPolling=false;cloudBusy=false;if(collabEnabled&&collabNeedsSend)scheduleCollabSync();}
     }
     async function resolveRealtimeReview(){
       if(typeof realtimeHeldFor==='function'&&realtimeHeldFor().length){await resolveRealtimeHeldReview();return;}
@@ -4530,6 +4536,49 @@ body.export-rendering .cart-count{ font-size:28px; }
       restoredSnapshotPendingUpload=false;cloudConflictPaused=false;localStorage.removeItem('ggzRestoredPendingPublish_v1:'+code);
       collabNeedsSend=true;rememberRealtimePending(code,false);rememberRealtimePending(code,true);return true;
     }
+    async function recoverRealtimeWithoutBaseline(code){
+      if(cloudBusy||collabSending||collabPolling||cloudPublishingCollab)return false;
+      const userId=authCurrentUser?.id||'';cloudBusy=true;
+      try{
+        const current=await stableRealtimeSnapshot(code),remote=await readCollabPublication(getCloudClient(code),code);
+        if(!remote?.state||!Array.isArray(remote.state.sheets)||!remote.state.sheets.length||!Number.isSafeInteger(Number(remote.revision)))throw new Error('未取得有效实时协作数据，未读取旧备份，也未覆盖本机');
+        const entries=[],roots=['sheets','extraFees','extraFeeArchives','itemCatalog'];
+        for(const root of roots){
+          const field=root==='itemCatalog'?'catalogId':'id',id=x=>String(x?.[field]??x?.id??''),local=current.uiCloud[root]||[],cloud=remote.state[root]||[];
+          for(const list of [local,cloud])if(list.some(x=>!id(x))||new Set(list.map(id)).size!==list.length)throw new Error('检测到重复或缺失ID，双方数据保留，不能按位置恢复');
+          const a=new Map(local.map(x=>[id(x),x])),b=new Map(cloud.map(x=>[id(x),x]));
+          for(const key of new Set([...a.keys(),...b.keys()])){
+            const left=a.get(key),right=b.get(key);if(collabStatesEqual(left,right))continue;
+            const paths=left&&right?collabDiff(right,left).map(op=>{
+              const path=op.path.map(String);let a=left,b=right;
+              for(let i=0;i<path.length;i++){
+                if((Array.isArray(a)||Array.isArray(b))&&(!Array.isArray(a)||!Array.isArray(b)||a.length!==b.length))return path.slice(0,i);
+                a=a?.[path[i]];b=b?.[path[i]];
+              }
+              return path;
+            }).filter((path,index,list)=>!list.some((other,j)=>j!==index&&other.length<path.length&&other.every((key,i)=>path[i]===key))):null;
+            const identityChanged=root==='sheets'&&left&&right&&JSON.stringify((left.columns||[]).map(c=>[String(c.id),String(c.name||'')]))!==JSON.stringify((right.columns||[]).map(c=>[String(c.id),String(c.name||'')]));
+            entries.push({root,id:key,name:String(left?.name||right?.name||key),fields:null,paths:!identityChanged&&paths?.length&&paths.every(path=>path.length)?paths:null});
+          }
+        }
+        for(const field of realtimeProjectFields())if(!collabStatesEqual(current.uiCloud[field],remote.state[field]))entries.push({root:'$project',id:field,name:'项目设置 · '+realtimeProjectFieldName(field),fields:null});
+        if(!await appConfirm('本机缺少旧同步基线。现在可用最新实时协作版本建立安全连接：\n本机所有内容保持不变，不读取旧备份，不自动覆盖双方数据。\n'+entries.length+' 项现有差异仅列为待核对，不自动选本机或云端；没有差异的字段和之后正常修改继续同步。\n钱、名单、到货发货有差异时仍保留双方，需明确选择。','保留双方数据恢复连接','建立安全连接'))return false;
+        if(code!==String(syncCode||'')||userId!==(authCurrentUser?.id||'')||current.revision!==localRevision||cloudPublishingCollab)throw new Error('确认期间本机或账号有新变化，尚未建立连接，请重新点击恢复');
+        if(!recordLocalSnapshot('缺少基线安全重连前',true))throw new Error('本机快照保存失败，请先导出备份');
+        const oldScopes=realtimeHeldScopes,oldBase=collabBaseline,oldRevision=collabRevision;
+        try{
+          realtimeHeldScopes={code:String(code),userId:authCurrentUser?.id||'',entries};persistRealtimeHeld();
+          collabBaseline=deepClone(remote.state);collabRevision=Number(remote.revision);
+          if(!rememberRealtimeBaseline(code))throw new Error('同步基线无法保存，请检查浏览器存储空间；未覆盖数据');
+        }catch(error){realtimeHeldScopes=oldScopes;persistRealtimeHeld();collabBaseline=oldBase;collabRevision=oldRevision;throw error;}
+        restoredSnapshotPendingUpload=false;cloudConflictPaused=false;pendingRealtimeReview=null;collabAcknowledgedState=null;realtimeRejectedRetry={key:'',count:0};
+        if(typeof cancelPendingCollabInstallForLocalEdit==='function')cancelPendingCollabInstallForLocalEdit();collabReconnectBlocked='';collabReconnectAttempts=0;
+        localStorage.removeItem('ggzRestoredPendingPublish_v1:'+code);collabNeedsSend=false;rememberRealtimePending(code,false);
+        collabEnabled=true;localStorage.setItem(COLLAB_ENABLED_KEY_PREFIX+code,'1');startCollabPolling();startCollabPresence();syncCollabUI();
+        setCollabStatus(entries.length?'已安全连接 · '+entries.length+'项历史差异待核对，其他修改继续同步':'实时协作已安全连接',entries.length?'warn':'ok');return true;
+      }catch(error){await appAlert('尚未恢复连接：'+error.message+'。本机和云端均未被覆盖。');return false;}
+      finally{cloudBusy=false;}
+    }
     async function resumeScopedSyncFromPause(){
       const code=String(syncCode||'');if(!collabBaseline&&typeof restoreRealtimeBaseline==='function')restoreRealtimeBaseline(code);if(!collabBaseline?.sheets)return null;
       if(!await appConfirm('使用已保存的同步基线恢复核对，不用云端替换本机。\n正常修改继续同步；确实有冲突的排单只暂存本机，其他表不受阻。\n不会强制上传整个项目，也不会自动选择冲突值。','恢复正常自动同步','恢复同步'))return false;
@@ -4543,7 +4592,7 @@ body.export-rendering .cart-count{ font-size:28px; }
       if(typeof restoreRealtimeHeld==='function'){try{restoreRealtimeHeld(String(syncCode||''));}catch(error){pauseRealtimeForSafety(error.message);return false;}}
       if(restoredSnapshotPendingUpload||localStorage.getItem('ggzRestoredPendingPublish_v1:'+syncCode)==='1'){
         setCollabStatus('同步保护已暂停，点“核对并恢复同步”选择如何处理；本机修改保留','warn');
-        if(!autoStart){if(typeof resumeScopedSyncFromPause==='function'){const resumed=await resumeScopedSyncFromPause();if(resumed===true)return startCollab(false);if(resumed===false)return false;}await appAlert('本机缺少可验证的同步基线，不能自动恢复。请导出当前备份，勿用云端替换本机。');}return false;
+        if(!autoStart){if(typeof resumeScopedSyncFromPause==='function'){const resumed=await resumeScopedSyncFromPause();if(resumed===true)return startCollab(false);if(resumed===false)return false;}return recoverRealtimeWithoutBaseline(String(syncCode||''));}return false;
       }
       const code=normalizedSyncCode(); if(!code){ if(!autoStart) alert('请先加入或新建协作组'); return false; }
       if(!collabBaseline&&typeof restoreRealtimeBaseline==='function')restoreRealtimeBaseline(code);
@@ -4561,7 +4610,7 @@ body.export-rendering .cart-count{ font-size:28px; }
         const row=collabResultRow(data); if(!row?.out_state) throw new Error('协作状态为空');
         if(code!==syncCode)return false;
         if(collabBaseline&&Number(row.out_revision)<collabRevision)throw new Error('云端响应版本早于上次同步，已拒绝读取旧版本');
-        if(!collabBaseline&&!collabStatesEqual(row.out_state,initialState)&&!isProbablyBlankProject(localInitialState)){pauseRealtimeForSafety('本机有数据但缺少同步基线，未自动以云端覆盖；请保留备份后建立差异核对');return false;}
+        if(!collabBaseline&&!collabStatesEqual(row.out_state,initialState)&&!isProbablyBlankProject(localInitialState)){pauseRealtimeForSafety('本机有数据但缺少同步基线，双方内容保留；点“核对并恢复同步”可建立安全连接');if(!autoStart)return recoverRealtimeWithoutBaseline(code);return false;}
         // cloudDirty describes the full backup, not pending realtime edits.
         // A stale full backup must not block an otherwise normal realtime connection.
         if(!collabStatesEqual(row.out_state,initialState)&&collabNeedsSend&&!isProbablyBlankProject(localInitialState)){
