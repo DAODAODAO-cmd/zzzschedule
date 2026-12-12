@@ -1489,6 +1489,7 @@ body.sheet-types-open{overflow:hidden;}
 .international-workflow-heading>span{color:var(--muted);font-size:11px;line-height:1.6;}
 .international-workflow-steps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;}
 .intl-bulk-weight-tools{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:10px;border:1px solid var(--line);border-radius:10px;background:#fff;margin-bottom:8px;}
+html.workspace-switching .app-sidebar,html.workspace-switching .app-main{pointer-events:none;opacity:.55;}
 .intl-bulk-weight-tools label{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:0;}
 .intl-bulk-weight-tools input[data-weight-bulk-value]{width:110px;min-width:0;box-sizing:border-box;}
 .intl-bulk-weight-tools button{min-height:40px;}
@@ -2259,6 +2260,7 @@ body.export-rendering .cart-count{ font-size:28px; }
     let syncCode=UUID_RE.test(storedSyncCode)?storedSyncCode:'';
     let workspaces=[],workspaceInvites=[],archivedWorkspaces=[],activeWorkspaceId=localStorage.getItem(WORKSPACE_STORAGE_KEY)||syncCode,workspaceLoading=false,archiveAccess=false;
     const workspaceStateCache=new Map();
+    let workspaceSwitching=false,workspaceDataBinding=null;
     let editorName=localStorage.getItem('ggzEditorName')||'', editLockSupported=false, editLockOwned=false, editLockRecord=null, editLockTimer=null;
     let collabEnabled=false, applyingCollab=false, collabBaseline=null, collabRevision=0, collabSendTimer=null, collabPollTimer=null, collabPresenceTimer=null, collabSending=false, collabPolling=false, collabNeedsSend=false, pendingCollabInstallState=null, dataSaverMode=false;
     const APP_SECTIONS=['goods','order','stats','payment','dispatch','logistics','international-bills','settings'];
@@ -2352,7 +2354,7 @@ body.export-rendering .cart-count{ font-size:28px; }
       syncCashLedgerAccess();
       const select=$('workspaceSelect'),group=currentWorkspace();
       select.innerHTML=workspaces.length?workspaces.map(item=>`<option value="${escapeAttr(item.id)}"${item.id===activeWorkspaceId?' selected':''}>${escapeHtml(item.name)}</option>`).join(''):'<option value="">还没有协作组</option>';
-      select.disabled=workspaceLoading||!workspaces.length;
+      select.disabled=workspaceLoading||workspaceSwitching||!workspaces.length;
       $('workspaceEmptyNotice').hidden=!!workspaces.length;
       $('inviteWorkspaceMemberBtn').disabled=!group;
       $('renameWorkspaceBtn').hidden=!group||group.role!=='owner';
@@ -2379,28 +2381,65 @@ body.export-rendering .cart-count{ font-size:28px; }
       clearTimeout(collabSendTimer); collabSendTimer=null; collabBaseline=null; syncCollabUI();
       return true;
     }
+    function workspaceDataOwner(){return workspaceDataBinding?.userId===(authCurrentUser?.id||'')?String(workspaceDataBinding.code||''):'';}
+    function workspaceLocalKey(code){return 'ggzWorkspaceLocal_v2:'+String(authCurrentUser?.id||'')+':'+String(code);}
+    function saveWorkspaceLocalCopy(code){
+      const entry={code:String(code),userId:authCurrentUser?.id||'',payload:deepClone(localStatePayload()),baseline:collabBaseline?deepClone(collabBaseline):null,revision:collabRevision,dirty:cloudDirty,pending:collabNeedsSend,restored:restoredSnapshotPendingUpload,updatedAt:lastCloudUpdatedAt,undo:deepClone(undoHistoryBySheet)};
+      const packed=encodeHistoryStorage(entry);localStorage.setItem(workspaceLocalKey(code),packed);
+      const check=decodeHistoryStorage(localStorage.getItem(workspaceLocalKey(code)),null);if(!check||!collabStatesEqual(check,entry))throw new Error('原组本机副本校验失败，未切换');
+      workspaceStateCache.set(String(code),entry);return entry;
+    }
+    function readWorkspaceLocalCopy(code){
+      const raw=localStorage.getItem(workspaceLocalKey(code));if(!raw)return null;
+      const entry=decodeHistoryStorage(raw,null);if(!entry||entry.code!==String(code)||entry.userId!==(authCurrentUser?.id||'')||entry.payload?.workspaceBinding?.code!==String(code)||entry.payload?.workspaceBinding?.userId!==(authCurrentUser?.id||'')||!Array.isArray(entry.payload?.sheets)||!entry.payload.sheets.length)throw new Error('目标组本机副本身份无法验证，未切换');return entry;
+    }
     async function activateWorkspace(groupId,autoConnect=false){
-      const next=String(groupId||''); if(!next||!workspaces.some(group=>group.id===next)) return false;
-      const previousCode=syncCode, switchingWorkspace=next!==previousCode;
-      if(switchingWorkspace&&cloudDirty&&previousCode){
-        setWorkspaceStatus('正在先保存当前协作组，再切换…','warn');
-        await uploadCloud(true);
-        if(cloudDirty){ setWorkspaceStatus('当前协作组还有修改没有同步成功，已暂不切换，避免丢数据','bad'); renderWorkspaceUI(); return false; }
-      }
-      if(switchingWorkspace&&previousCode) cacheWorkspaceState(previousCode,lastCloudUpdatedAt);
-      if(switchingWorkspace&&!(await disconnectCurrentWorkspace())) return false;
-      activeWorkspaceId=next; syncCode=next; localStorage.setItem(WORKSPACE_STORAGE_KEY,next); localStorage.setItem('ggzSyncCode',next);
-      lastCloudUpdatedAt=localStorage.getItem(CLOUD_VERSION_KEY_PREFIX+next)||'';restoredSnapshotPendingUpload=localStorage.getItem('ggzRestoredPendingPublish_v1:'+next)==='1';cloudConflictPaused=restoredSnapshotPendingUpload;cloudDirty=restoredSnapshotPendingUpload||rememberedCloudDirty(next,lastCloudUpdatedAt);
-      collabNeedsSend=localStorage.getItem('ggzPendingRealtimeEdits_v1:'+next)==='1';
-      $('syncCodeInput').value=next; renderWorkspaceUI(); setWorkspaceStatus(`已进入「${currentWorkspace()?.name||'协作组'}」`,'ok');
-      setCloudStatus(cloudDirty?'云端完整备份未更新':'云端完整备份已同步',cloudDirty?'warn':'');
-      if(autoConnect&&!collabEnabled){
-        const connected=await startCollab(true);
-        if(!connected) setCloudStatus('实时连接未完成；本机数据保留，不自动读取旧备份','warn');
-      }else if(!collabEnabled){
-        setCloudStatus('实时尚未连接；本机数据保留','warn');
-      }
-      return true;
+      const next=String(groupId||''),userId=authCurrentUser?.id||'';if(!next||!workspaces.some(g=>g.id===next))return false;
+      if(workspaceSwitching||cloudBusy||collabSending||collabPolling||collabConnecting||cloudPublishingCollab){setWorkspaceStatus('正在保存或接收数据，请完成后再切组；当前组未改变','warn');renderWorkspaceUI();return false;}
+      const owner=workspaceDataOwner();
+      if(next===syncCode&&owner===next){loadUndoHistory();if(autoConnect&&!collabEnabled)await startCollab(true);renderWorkspaceUI();return true;}
+captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,binding:deepClone(workspaceDataBinding),payload:deepClone(localStatePayload()),base:collabBaseline?deepClone(collabBaseline):null,revision:collabRevision,enabled:collabEnabled,pending:collabNeedsSend,dirty:cloudDirty,restored:restoredSnapshotPendingUpload,paused:cloudConflictPaused,updated:lastCloudUpdatedAt,held:deepClone(realtimeHeldScopes),heldStored:realtimeHeldStored,review:pendingRealtimeReview,undo:deepClone(undoHistoryBySheet),localRevision,reconnectBlocked:collabReconnectBlocked,reconnectAttempts:collabReconnectAttempts,lockOwned:editLockOwned,lockRecord:editLockRecord,lockSupported:editLockSupported,paymentUndo:deepClone(paymentUndoStack)};
+      workspaceSwitching=true;document.activeElement?.blur?.();document.documentElement.classList.add('workspace-switching');renderWorkspaceUI();setWorkspaceStatus('正在保存原组本机副本并读取目标组，请勿关闭页面…','warn');
+      let installed=false;
+      try{
+        if(owner){saveWorkspaceLocalCopy(owner);if(collabBaseline)rememberRealtimeBaseline(owner);}
+        else{
+          const key='ggzUnassignedWorkspace_v1:'+userId+':'+Date.now(),value={userId,previousLabel:before.code,payload:before.payload};
+          localStorage.setItem(key,encodeHistoryStorage(value));if(!collabStatesEqual(decodeHistoryStorage(localStorage.getItem(key),null),value))throw new Error('旧页面归属未确认且备份保存失败，未切换');
+          if(!await appConfirm('旧版本的当前页面没有可靠的协作组归属标记，不能把它上传到任何新组。\n已独立保留本机副本，继续前还会下载完整备份。\n接下来仅打开「'+(workspaces.find(g=>g.id===next)?.name||next)+'」自己的实时数据或已验证本机副本，不会把当前页面传进去。','保护旧页面数据','备份并打开目标组'))return false;
+          downloadBackup(before.payload,'切组前-归属待确认的完整本机副本.json');
+        }
+        collabEnabled=false;stopCollabPolling();stopCollabPresence();clearTimeout(collabSendTimer);collabSendTimer=null;clearTimeout(collabReconnectTimer);collabReconnectTimer=null;clearIdleCloudUpload();
+        // Fetch is read-only and explicitly scoped to the target group. Never seed it with old UI data.
+        const cached=readWorkspaceLocalCopy(next);let remote=await readCollabPublication(getCloudClient(next),next),emptyTarget=false;
+        if(userId!==(authCurrentUser?.id||'')||before.code!==syncCode||before.localRevision!==localRevision)throw new Error('读取期间账号或本机数据变化，未切换');
+        if(!cached&&(!remote||(Array.isArray(remote.state?.sheets)&&!remote.state.sheets.length))){
+          if(!await appConfirm('目标组目前没有可用的实时排单。\n只打开这个组的全新空白本机页？旧组内容已独立保存，不会复制进来，也不读取或覆盖旧云端备份。\n若这个组应当有旧数据，请取消，先核对账号和组名。','目标组暂无实时数据','确认打开空白本机页'))throw new Error('已取消打开空白组');
+          remote={state:blankCollabProjectSnapshot(),revision:0};emptyTarget=true;
+        }
+        if(!remote?.state||!Array.isArray(remote.state.sheets)||!remote.state.sheets.length||!Number.isSafeInteger(Number(remote.revision)))throw new Error('目标组实时数据不可验证，未读取旧完整备份');
+        if(userId!==(authCurrentUser?.id||'')||before.localRevision!==localRevision)throw new Error('确认期间账号或本机数据变化，未切换');
+        const payload=cached?deepClone(cached.payload):deepClone(remote.state);
+        if(!recordLocalSnapshot('切换协作组前',true))throw new Error('原页面快照保存失败，未切换');
+        syncCode=next;workspaceDataBinding={code:next,userId};collabBaseline=cached?.baseline?deepClone(cached.baseline):cached||emptyTarget?null:deepClone(remote.state);collabRevision=cached?.baseline?Number(cached.revision)||0:cached||emptyTarget?0:Number(remote.revision);collabReconnectBlocked='';collabReconnectAttempts=0;stopEditLockTimer();editLockOwned=false;editLockRecord=null;editLockSupported=false;
+        collabAcknowledgedState=null;pendingCollabInstallState=null;pendingCollabInstallGuard=null;pendingRealtimeReview=null;realtimeRejectedRetry={key:'',count:0};realtimeHeldScopes={code:'',userId:'',entries:[]};restoreRealtimeHeld(next);
+        collabNeedsSend=!!cached?.pending;cloudDirty=!!cached?.dirty;restoredSnapshotPendingUpload=!!cached?.restored||localStorage.getItem('ggzRestoredPendingPublish_v1:'+next)==='1';cloudConflictPaused=restoredSnapshotPendingUpload;lastCloudUpdatedAt=cached?.updatedAt||localStorage.getItem(CLOUD_VERSION_KEY_PREFIX+next)||'';
+        undoHistoryBySheet=cached?.undo?deepClone(cached.undo):{};paymentUndoStack.length=0;dispatchBatchShipDraft=null;logisticsCardDraft=null;clearTimeout(intlSplitCalcTimer);intlSplitPreviewRows=[];publicArrivalConfig=null;publicArrivalConfigCode='';publicArrivalPublishedKey='';clearTimeout(publicArrivalTimer);publicArrivalTimer=null;
+        activeSheetId=payload.activeSheetId||payload.sheets[0].id;installed=true;
+        if(!installCollabState(payload,{skipHeldOverlay:true})||persistLocalState()==='failed')throw new Error('目标组本机数据安装或保存失败');
+        // Known pending edits stay in this group's copy. A protected conflict does not import another group.
+        if(autoConnect&&!restoredSnapshotPendingUpload&&collabBaseline){const connected=await startCollab(true);if(!connected&&!restoredSnapshotPendingUpload)throw new Error('目标组实时连接未完成');}
+        if(userId!==(authCurrentUser?.id||''))throw new Error('账号已变化');
+        activeWorkspaceId=next;localStorage.setItem(WORKSPACE_STORAGE_KEY,next);localStorage.setItem('ggzSyncCode',next);saveWorkspaceLocalCopy(next);saveUndoHistory();
+        $('syncCodeInput').value=next;setWorkspaceStatus('已进入「'+(currentWorkspace()?.name||'协作组')+'」，显示本组自己的数据','ok');setCloudStatus(collabEnabled?'本组实时已连接；完整备份状态独立保留':'已打开本组本机副本；实时尚未连接，未声称已上传',collabEnabled?'':'warn');return true;
+      }catch(error){
+        collabEnabled=false;stopCollabPolling();stopCollabPresence();clearTimeout(collabSendTimer);collabSendTimer=null;
+        syncCode=before.code;activeWorkspaceId=before.active;workspaceDataBinding=before.binding;collabBaseline=before.base;collabRevision=before.revision;collabNeedsSend=before.pending;cloudDirty=before.dirty;restoredSnapshotPendingUpload=before.restored;cloudConflictPaused=before.paused;lastCloudUpdatedAt=before.updated;realtimeHeldScopes=before.held;realtimeHeldStored=before.heldStored;pendingRealtimeReview=before.review;undoHistoryBySheet=before.undo;collabAcknowledgedState=null;pendingCollabInstallState=null;pendingCollabInstallGuard=null;
+        if(installed){activeSheetId=before.payload.activeSheetId;if(!installCollabState(before.payload,{skipHeldOverlay:true}))setCloudStatus('原组数据仍在本机副本中，请勿清理缓存','warn');persistLocalState();}
+        localStorage.setItem(WORKSPACE_STORAGE_KEY,before.active||'');localStorage.setItem('ggzSyncCode',before.code||'');collabEnabled=before.enabled;collabReconnectBlocked=before.reconnectBlocked;collabReconnectAttempts=before.reconnectAttempts;editLockOwned=before.lockOwned;editLockRecord=before.lockRecord;editLockSupported=before.lockSupported;paymentUndoStack.splice(0,paymentUndoStack.length,...before.paymentUndo);
+        if(collabEnabled){startCollabPolling();startCollabPresence();if(collabNeedsSend)scheduleCollabSync();}
+        setWorkspaceStatus('未切换，已保留原页面：'+(error.message||error),'bad');setCloudStatus('切组未完成，已返回原页面；本机修改保留，未写入目标组','warn');return false;
+      }finally{workspaceSwitching=false;document.documentElement.classList.remove('workspace-switching');renderWorkspaceUI();if(collabEnabled&&collabNeedsSend)scheduleCollabSync();}
     }
     async function loadWorkspaceOverview(autoConnect=false){
       if(!authCurrentUser||workspaceLoading) return;
@@ -2718,7 +2757,7 @@ body.export-rendering .cart-count{ font-size:28px; }
     }
     function localStatePayload(){
       syncActivePaymentQr();
-      return {sheets,activeSheetId,sheetIdSeed,itemCatalog,catalogIdSeed,sharedCartQrImg,sharedPaymentQrImg,sharedPaymentQrImgs,sharedPaymentQrLabels,activePaymentQrSlot,extraPaymentQrImg,extraFees,extraFeeIdSeed,extraFeeTitle,extraFeeColor,extraFeeShowTotal,extraFeeViewMode,extraFeeArchives,extraFeeBatchFilter};
+      return {sheets,activeSheetId,sheetIdSeed,itemCatalog,catalogIdSeed,sharedCartQrImg,sharedPaymentQrImg,sharedPaymentQrImgs,sharedPaymentQrLabels,activePaymentQrSlot,extraPaymentQrImg,extraFees,extraFeeIdSeed,extraFeeTitle,extraFeeColor,extraFeeShowTotal,extraFeeViewMode,extraFeeArchives,extraFeeBatchFilter,workspaceBinding:workspaceDataBinding};
     }
     function cacheWorkspaceState(code=syncCode,updatedAt=lastCloudUpdatedAt){
       if(!code) return;
@@ -3060,9 +3099,10 @@ body.export-rendering .cart-count{ font-size:28px; }
     function coldPreviewDataSignature(){
       return JSON.stringify({action:actionPreviewDataSignature(),bundle:coldCarryBundleColumnIds.map(Number),pricing:columns.map(c=>({id:c.id,mode:c.mode,promotionPoints:c.promotionPoints}))});
     }
+    function workspaceUndoStorageKey(){return UNDO_STORAGE_KEY+':'+String(authCurrentUser?.id||'')+':'+(workspaceDataOwner()||'unassigned');}
     function loadUndoHistory(){
       try{
-        const parsed=decodeHistoryStorage(localStorage.getItem(UNDO_STORAGE_KEY),{});
+        const parsed=decodeHistoryStorage(localStorage.getItem(typeof workspaceUndoStorageKey==='function'?workspaceUndoStorageKey():UNDO_STORAGE_KEY),{});
         undoHistoryBySheet=parsed&&typeof parsed==='object'?parsed:{};
       }catch(e){ undoHistoryBySheet={}; }
     }
@@ -3071,7 +3111,7 @@ body.export-rendering .cart-count{ font-size:28px; }
       const prune=()=>{let chosen=null;Object.entries(candidate).forEach(([sheetId,rows])=>{if(!Array.isArray(rows))return;rows.forEach((row,index)=>{if(sheetId===key&&row.id===protectedId)return;if(!chosen||Number(row.createdAt)<Number(chosen.row.createdAt))chosen={sheetId,index,row};});});if(!chosen)return false;candidate[chosen.sheetId].splice(chosen.index,1);return true;};
       while(Object.values(candidate).reduce((sum,rows)=>sum+(Array.isArray(rows)?rows.length:0),0)>30){if(!prune())break;}
       while(true){
-        try{const packed=encodeHistoryStorage(candidate);if(packed.length>400000&&prune())continue;localStorage.setItem(UNDO_STORAGE_KEY,packed);Object.keys(undoHistoryBySheet).forEach(id=>{if(Array.isArray(undoHistoryBySheet[id]))undoHistoryBySheet[id].splice(0,undoHistoryBySheet[id].length,...(candidate[id]||[]));});return true;}
+        try{const packed=encodeHistoryStorage(candidate);if(packed.length>400000&&prune())continue;localStorage.setItem(typeof workspaceUndoStorageKey==='function'?workspaceUndoStorageKey():UNDO_STORAGE_KEY,packed);Object.keys(undoHistoryBySheet).forEach(id=>{if(Array.isArray(undoHistoryBySheet[id]))undoHistoryBySheet[id].splice(0,undoHistoryBySheet[id].length,...(candidate[id]||[]));});return true;}
         catch(error){if(!prune()){console.warn('撤回记录保存失败',error);return false;}}
       }
     }
@@ -3169,6 +3209,7 @@ body.export-rendering .cart-count{ font-size:28px; }
         const raw=localStorage.getItem(STORAGE_KEY);
         if(raw){
           const d=decodeHistoryStorage(raw,null);
+          workspaceDataBinding=d.workspaceBinding&&typeof d.workspaceBinding.code==='string'&&typeof d.workspaceBinding.userId==='string'?d.workspaceBinding:null;
           extraFees=Array.isArray(d.extraFees)?d.extraFees.map(normalizeExtraFee).filter(Boolean):[];
           extraFeeIdSeed=Math.max(Number(d.extraFeeIdSeed)||1,...extraFees.map(x=>(Number(x.id)||0)+1)); extraFeeTitle=String(d.extraFeeTitle||extraFeeTitle||'追加费用收款'); extraFeeColor=/^#[0-9a-f]{6}$/i.test(String(d.extraFeeColor||''))?d.extraFeeColor:'#d1466a'; extraFeeShowTotal=d.extraFeeShowTotal!==false; extraFeeViewMode=d.extraFeeViewMode==='merged'?'merged':'detail'; extraFeeArchives=Array.isArray(d.extraFeeArchives)?d.extraFeeArchives.map(normalizeExtraFeeArchive).filter(Boolean):[]; extraFeeBatchFilter=String(d.extraFeeBatchFilter||'all');
           if(Array.isArray(d.sheets)&&d.sheets.length){
@@ -4027,9 +4068,9 @@ body.export-rendering .cart-count{ font-size:28px; }
       pendingCollabInstallGuard=null;
       if(collabEnabled) setCollabStatus('已保留本机输入，等待同步','warn');
     }
-    function installCollabState(state){
+    function installCollabState(state,options={}){
       if(!state||!Array.isArray(state.sheets)||!state.sheets.length) return false;
-      if(typeof realtimeHeldFor==='function'&&realtimeHeldFor().length)state=overlayRealtimeHeld(state,collabProjectSnapshot());
+      if(!options.skipHeldOverlay&&typeof realtimeHeldFor==='function'&&realtimeHeldFor().length)state=overlayRealtimeHeld(state,collabProjectSnapshot());
       if(isColumnListEditing()){
         pendingCollabInstallState=cloneWithMergeArchives(state);
         pendingCollabInstallGuard={code:syncCode,local:localRevision,remote:collabRevision};
@@ -4509,6 +4550,7 @@ body.export-rendering .cart-count{ font-size:28px; }
       }catch(error){if(requestCode===syncCode&&lockFeatureMissing(error))setCollabStatus('同步未完成：实时协作整包接口尚不可用，本机数据保留','bad');return false;}
     }
     async function flushCollabChanges(){
+      if(typeof workspaceSwitching!=='undefined'&&workspaceSwitching)return false;
       clearTimeout(collabSendTimer);collabSendTimer=null;
       if(cloudPublishingCollab)return false;
       if(!collabEnabled||applyingCollab)return true;
@@ -4550,6 +4592,7 @@ body.export-rendering .cart-count{ font-size:28px; }
       }
     }
     async function pollCollabState(){
+      if(typeof workspaceSwitching!=='undefined'&&workspaceSwitching)return;
       if(cloudPublishingCollab||!collabEnabled||collabPolling||collabSending)return;
       if(typeof document!=='undefined'&&document.visibilityState==='hidden'&&!collabNeedsSend&&!collabSendTimer)return;
       if(collabNeedsSend||collabSendTimer){await flushCollabChanges();return;}
@@ -4653,6 +4696,7 @@ body.export-rendering .cart-count{ font-size:28px; }
       restoredSnapshotPendingUpload=false;cloudConflictPaused=false;pendingRealtimeReview=null;localStorage.removeItem('ggzRestoredPendingPublish_v1:'+code);collabNeedsSend=true;rememberRealtimePending(code,false);rememberRealtimePending(code,true);return true;
     }
     async function startCollab(autoStart=false){
+      if(typeof workspaceDataOwner==='function'&&!workspaceSwitching&&workspaceDataOwner()!==String(syncCode||'')){if(!autoStart)return activateWorkspace(syncCode,true);setCollabStatus('当前页面数据归属尚未校验，请先完成协作组切换；未上传当前页面','warn');return false;}
       if(collabConnecting)return false;
       if(autoStart&&collabReconnectBlocked===syncCode)return false;
       if(!autoStart){collabReconnectBlocked='';collabReconnectAttempts=0;}
@@ -4762,6 +4806,8 @@ body.export-rendering .cart-count{ font-size:28px; }
       return {state:deepClone(verified.state),revision:Number(verified.revision)||0};
     }
     async function uploadCloud(silent){
+      if(typeof workspaceSwitching!=='undefined'&&workspaceSwitching)return false;
+      if(typeof workspaceDataOwner==='function'&&workspaceDataOwner()!==String(syncCode||'')){setCloudStatus('当前页面归属未确认，请先完成协作组切换；未上传本机数据','warn');return false;}
       const code=normalizedSyncCode(); if(!code){ setCloudStatus('请先加入或新建协作组',true); return; } if(cloudBusy) return;
       if(code!==syncCode){ setCloudStatus('协作组已切换，请稍后重试','warn'); return; }
       const hadEditLockBeforeUpload=editLockOwned;
@@ -14065,6 +14111,40 @@ body.export-rendering .cart-count{ font-size:28px; }
       renderSheetTabs();renderColumnList();renderMatrix();renderPaymentSummary();renderSharePaymentSummary();
       await appAlert('画报指定串入字段已清理；其余表未替换。请确认顶部同步成功，若同步暂停，不要强制覆盖云端。');return true;
     }
+    function buildConfirmedArrivalFillPlan(project,repair){
+      if(repair?.format!=='ggz-arrival-fill-v1'||repair.date!=='2026-12-06'||!Array.isArray(repair.patches)||repair.patches.length!==13)throw new Error('不是受支持的13件国内到货定向补丁，未修改数据');
+      const authorized=new Set(["[134,\"11.6 十二支画报\",1,\"宙&华武利\",0,\"傻白白\",\"宙&华武利\",1161]","[134,\"11.6 十二支画报\",1,\"宙&华武利\",1,\"狸茨\",\"宙&华武利\",1162]","[134,\"11.6 十二支画报\",1,\"宙&华武利\",2,\"星桥\",\"宙&华武利\",1163]","[5,\"9.2 anime-q通贩\",1,\"睡袋挂件-万津莫\",0,\"红烧肉泡芙\",\"睡袋挂件-万津莫\",1164]","[5,\"9.2 anime-q通贩\",2,\"睡袋挂件-诺克斯\",0,\"红烧肉泡芙\",\"睡袋挂件-诺克斯\",1164]","[5,\"9.2 anime-q通贩\",14,\"Q版鼠标垫\",0,\"红烧肉泡芙\",\"Q版鼠标垫\",1164]","[5,\"9.2 anime-q通贩\",1,\"睡袋挂件-万津莫\",1,\"阿言\",\"睡袋挂件-万津莫\",1165]","[5,\"9.2 anime-q通贩\",1,\"睡袋挂件-万津莫\",2,\"花朵\",\"睡袋挂件-万津莫\",1166]","[5,\"9.2 anime-q通贩\",2,\"睡袋挂件-诺克斯\",1,\"花朵\",\"睡袋挂件-诺克斯\",1166]","[5,\"9.2 anime-q通贩\",1,\"睡袋挂件-万津莫\",3,\"环优\",\"睡袋挂件-万津莫\",1167]","[5,\"9.2 anime-q通贩\",2,\"睡袋挂件-诺克斯\",2,\"环优\",\"睡袋挂件-诺克斯\",1167]","[5,\"9.2 anime-q通贩\",14,\"Q版鼠标垫\",1,\"汪汪汪汪\",\"Q版鼠标垫\",1169]","[5,\"9.2 anime-q通贩\",14,\"Q版鼠标垫\",2,\"刻在\",\"Q版鼠标垫\",1170]"]),seen=new Set(),payload=deepClone(project),changed=[],already=[];
+      for(const p of repair.patches){
+        const signature=JSON.stringify([p.sheetId,p.sheetName,p.colId,p.columnName,p.row,p.person,p.item,p.feeId]);
+        if(!authorized.has(signature)||seen.has(signature))throw new Error('补丁范围被修改或包含重复项，未应用');seen.add(signature);
+        const matches=payload.sheets.filter(s=>s.id===p.sheetId);if(matches.length!==1)throw new Error('目标排单ID不存在或不唯一，未应用');
+        const sheet=matches[0],columns=(sheet.columns||[]).filter(c=>c.id===p.colId),key=p.colId+':'+p.row;
+        if(sheet.name!==p.sheetName||columns.length!==1||columns[0].name!==p.columnName||sheet.allocations?.[p.colId]?.[p.row]!==p.person||String(sheet.matrixBlindSubCells?.[key]||'').trim())throw new Error(p.sheetName+' 的谷子或名单已变化，未覆盖，请重新核对');
+        const fees=(payload.extraFees||[]).filter(f=>f.id===p.feeId),fee=fees[0];
+        if(fees.length!==1||fee.feeType!=='international'||fee.batchDate!==repair.date||fee.person!==p.person||!(fee.rawDetails||[]).some(d=>d.item===p.item&&d.qty===1))throw new Error(p.person+' 的国际账单对应关系已变化，未应用');
+        if(sheet.matrixChinaCells!=null&&(typeof sheet.matrixChinaCells!=='object'||Array.isArray(sheet.matrixChinaCells)))throw new Error('到货字段格式异常，未应用');
+        const existing=sheet.matrixChinaCells?.[key];
+        if(existing===repair.date){already.push(p);continue;}
+        if(existing!==undefined&&existing!==null&&existing!=='')throw new Error(p.sheetName+' 第'+(p.row+1)+'行已有其他到货日期，绝不覆盖');
+        sheet.matrixChinaCells=sheet.matrixChinaCells||{};sheet.matrixChinaCells[key]=repair.date;changed.push(p);
+      }
+      return {payload,changed,already};
+    }
+    async function applyConfirmedArrivalFill(repair){
+      captureActiveSheet();const code=String(syncCode||''),before=deepClone(localStatePayload()),signature=JSON.stringify(before),plan=buildConfirmedArrivalFillPlan(before,repair);
+      if(!plan.changed.length){await appAlert('这13件已全部标记为2026-12-06到货，没有重复修改。');return true;}
+      if(!await appConfirm('只补国内到货日期 2026-12-06：\n画报3件、anime-q10件，共13件；本次缺失 '+plan.changed.length+' 件，已存在 '+plan.already.length+' 件。\npppp对应项不改；钱、名单、买齐、岛内到货、发货、国际账单和其他表不改。\n当前名单或到货日期不匹配时整次停止。操作前保留完整本机备份。','13件国内到货定向补齐','备份并只补到货'))return false;
+      captureActiveSheet();if(code!==String(syncCode||'')||signature!==JSON.stringify(localStatePayload()))throw new Error('确认期间数据变化，未应用，请重新导入补丁');
+      if(!recordLocalSnapshot('补13件国内到货前',true))throw new Error('修复前快照保存失败，未修改');
+      downloadBackup(before,'补13件到货前-完整本机备份.json');
+      const touched=[...new Set(plan.changed.map(p=>p.sheetId))],old=touched.map(id=>{const sheet=sheets.find(s=>s.id===id);return {id,had:Object.prototype.hasOwnProperty.call(sheet,'matrixChinaCells'),value:deepClone(sheet.matrixChinaCells||{})};});
+      try{
+        for(const id of touched)sheets.find(s=>s.id===id).matrixChinaCells=plan.payload.sheets.find(s=>s.id===id).matrixChinaCells;
+        if(touched.includes(activeSheetId))applySheet(sheets.find(s=>s.id===activeSheetId));
+        if(!saveState({snapshotReason:'只补13件国内到货',skipSnapshot:true,flushCollabNow:true}))throw new Error('本机保存失败');
+      }catch(error){for(const entry of old){const sheet=sheets.find(s=>s.id===entry.id);if(entry.had)sheet.matrixChinaCells=entry.value;else delete sheet.matrixChinaCells;}if(touched.includes(activeSheetId))applySheet(sheets.find(s=>s.id===activeSheetId));persistLocalState();throw new Error(error.message+'；原到货状态已恢复，钱和名单未改');}
+      renderLogistics();renderDispatch();await appAlert('已在本机补齐 '+plan.changed.length+' 件国内到货；pppp项、账款、名单和发货未改。请查看顶部实际同步结果，不能把本机保存等同云端上传成功。');return true;
+    }
     function buildSingleSheetAppendPlan(project,incoming){
       if(!Array.isArray(incoming?.sheets)||incoming.sheets.length!==1)throw new Error('追加入口只接受一张排单的 JSON，不会导入或覆盖整个项目。');
       const source=incoming.sheets[0];if(!source||!Array.isArray(source.columns)||!source.allocations||typeof source.allocations!=='object')throw new Error('不是有效的单表排单文件。');
@@ -14095,6 +14175,7 @@ body.export-rendering .cart-count{ font-size:28px; }
       reader.onload=async()=>{
         try{
           const d=JSON.parse(reader.result);
+          if(d.format==='ggz-arrival-fill-v1'){await applyConfirmedArrivalFill(d);return;}
           if(d.format==='ggz-confirmed-ledger-cleanup-v1'){await applyConfirmedLedgerRepair(d);return;}
           if(d.format==='ggz-picture-cleanup-v1'){await applyTargetedPictureRepair(d);return;}
           if(d.importMode==='append'||(Array.isArray(d.sheets)&&d.sheets.length===1)){await appendSingleSheetBackup(d);return;}
