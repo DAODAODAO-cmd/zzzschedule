@@ -946,7 +946,7 @@ html.auth-pending body,html.auth-locked body{overflow:hidden;}
   <div class="panel" id="settingsPanel">
     <h2>设置与数据</h2>
     <div class="settings-cloud-tip"><strong>云端同步</strong><span>进入协作组后会自动实时同步：你修改后马上上传，对方打开或等待几秒就能看到最新版本。</span></div>
-    <div class="settings-cloud-tip"><button type="button" class="btn-ghost" id="cleanCacheBtn">清理缓存</button><span>清理占空间的旧撤回记录和旧快照。先备份再确认，不删除排单、钱账、图片或登录信息。</span></div>
+    <div class="settings-cloud-tip"><button type="button" class="btn-ghost" id="repairLocalStorageBtn">修复本机保存</button><button type="button" class="btn-ghost" id="cleanCacheBtn">清理缓存</button><span>修复会校验并迁移旧快照与缓存副本，不修改排单、钱账、到货或发货。清理前请另存备份。</span></div>
     <div class="settings-tool-grid">
     <details class="data-actions settings-data-actions" id="dataActions"><summary>排单数据导入导出</summary><div class="data-actions-pop">
       <div class="data-action-group"><div class="data-action-title">备份与恢复</div><div class="data-action-buttons">
@@ -2389,6 +2389,13 @@ body.export-rendering .cart-count{ font-size:28px; }
         return decodeHistoryStorage(localStorage.getItem(key),null);
       }
       const db=await new Promise((resolve,reject)=>{const request=indexedDB.open('ggzWorkspaceCopies_v1',1);request.onupgradeneeded=()=>{if(!request.result.objectStoreNames.contains('copies'))request.result.createObjectStore('copies');};request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error||new Error('独立备份库无法打开'));request.onblocked=()=>reject(new Error('独立备份库被旧页面占用，请关闭旧标签页后重试'));});
+      if(write&&key==='ggzProjectSnapshotsDurable_v1'){
+        try{return await new Promise((resolve,reject)=>{
+          const tx=db.transaction('copies','readwrite'),store=tx.objectStore('copies');let result;
+          const read=store.get(key);read.onsuccess=()=>{try{if(read.result!=null&&!Array.isArray(read.result))throw new Error('原独立快照格式异常，未覆盖');result=mergeLocalSnapshotLists(value,read.result);store.put(result,key);}catch(error){reject(error);tx.abort();}};
+          tx.oncomplete=()=>resolve(result);tx.onerror=()=>reject(tx.error||new Error('独立快照事务失败'));tx.onabort=()=>reject(tx.error||new Error('独立快照事务已中止'));
+        });}finally{db.close();}
+      }
       try{return await new Promise((resolve,reject)=>{const tx=db.transaction('copies',write?'readwrite':'readonly'),store=tx.objectStore('copies');let result=null;const put=()=>{const request=store.put(value,key);request.onsuccess=()=>{result=value;};};if(write&&key.startsWith('ggzRealtimeBaselineDurable_v1:')){const request=store.get(key);request.onsuccess=()=>{const prior=request.result;if(prior?.code===value?.code&&prior?.userId===value?.userId&&Number.isSafeInteger(prior?.revision)&&prior.revision>=value.revision)result=prior;else put();};}else if(write)put();else{const request=store.get(key);request.onsuccess=()=>{result=request.result||null;};}tx.oncomplete=()=>resolve(result);tx.onerror=()=>reject(tx.error||new Error('独立备份库保存失败'));tx.onabort=()=>reject(tx.error||new Error('独立备份库操作中止'));});}finally{db.close();}
     }
     async function saveWorkspaceLocalCopy(code){
@@ -2885,17 +2892,56 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
     function compactStoredHistories(){
       [UNDO_STORAGE_KEY,LOCAL_SNAPSHOT_KEY].forEach(key=>{try{const raw=localStorage.getItem(key);if(!raw||raw.startsWith('GGZLZW1:'))return;const value=decodeHistoryStorage(raw,null);if(key===LOCAL_SNAPSHOT_KEY&&Array.isArray(value))value.forEach(item=>{if(item?.signature)delete item.signature;});const packed=encodeHistoryStorage(value);if(packed.length<raw.length)localStorage.setItem(key,packed);}catch(error){console.warn('旧快照压缩未完成，保留原记录',error);}});
     }
+    let durableSnapshotCache=[],durableSnapshotReady=false,durableSnapshotQueue=Promise.resolve();
+    const DURABLE_SNAPSHOTS_KEY='ggzProjectSnapshotsDurable_v1';
+    function mergeLocalSnapshotLists(...lists){
+      const map=new Map();for(const list of lists)for(const item of Array.isArray(list)?list:[]){if(item?.id&&Array.isArray(item.payload?.sheets)&&!map.has(item.id))map.set(item.id,item);}
+      return [...map.values()].sort((a,b)=>String(b.createdAt||'').localeCompare(String(a.createdAt||'')));
+    }
+    async function hydrateDurableSnapshots(){
+      if(typeof indexedDB==='undefined')return false;
+      const saved=await workspaceCopyStore(DURABLE_SNAPSHOTS_KEY);
+      if(saved!==null&&!Array.isArray(saved))throw new Error('独立快照库格式异常，原记录保留');
+      durableSnapshotCache=mergeLocalSnapshotLists(saved,durableSnapshotCache);durableSnapshotReady=true;return true;
+    }
+    function queueDurableSnapshots(list){
+      const candidate=deepClone(list);
+      const job=durableSnapshotQueue.catch(()=>{}).then(async()=>{
+        if(typeof indexedDB==='undefined')throw new Error('浏览器未提供独立备份库');
+        const prior=await workspaceCopyStore(DURABLE_SNAPSHOTS_KEY);
+        const combined=mergeLocalSnapshotLists(candidate,prior);
+        await workspaceCopyStore(DURABLE_SNAPSHOTS_KEY,combined,true);
+        const check=await workspaceCopyStore(DURABLE_SNAPSHOTS_KEY);
+        if(!Array.isArray(check)||combined.some(item=>!check.some(saved=>saved.id===item.id&&JSON.stringify(saved)===JSON.stringify(item))))throw new Error('独立快照读回校验失败，未确认保存');
+        durableSnapshotCache=check;durableSnapshotReady=true;return true;
+      }).catch(error=>{
+        // A blocked independent store must not block an otherwise healthy
+        // legacy store. Keep the whole recoverable list on either path.
+        try{
+          const fallback=mergeLocalSnapshotLists(candidate,loadLocalSnapshots()),packed=encodeHistoryStorage(fallback);
+          localStorage.setItem(LOCAL_SNAPSHOT_KEY,packed);
+          if(localStorage.getItem(LOCAL_SNAPSHOT_KEY)!==packed)throw new Error('旧快照缓存读回不一致');
+          durableSnapshotCache=fallback;durableSnapshotReady=false;return true;
+        }catch(legacyError){throw new Error(String(error.message||error)+'；旧快照缓存：'+String(legacyError.message||legacyError));}
+      });
+      durableSnapshotQueue=job;job.catch(error=>{saveLocalSnapshots.lastError=String(error.message||error);console.warn('独立快照保存失败',error);});
+      saveLocalSnapshots.pending=job;return job;
+    }
     function loadLocalSnapshots(){
-      try{ const list=decodeHistoryStorage(localStorage.getItem(LOCAL_SNAPSHOT_KEY),[]); return Array.isArray(list)?list.filter(x=>x&&x.payload&&Array.isArray(x.payload.sheets)):[]; }catch(_){ return []; }
+      try{ const list=decodeHistoryStorage(localStorage.getItem(LOCAL_SNAPSHOT_KEY),[]); return mergeLocalSnapshotLists(list,durableSnapshotCache); }catch(_){ return mergeLocalSnapshotLists(durableSnapshotCache); }
     }
     function saveLocalSnapshots(list){
+      saveLocalSnapshots.lastError='';
+      if(typeof durableSnapshotReady!=='undefined'&&durableSnapshotReady&&typeof indexedDB!=='undefined'){queueDurableSnapshots(list);return false;}
       let next=Array.isArray(list)?list.slice(0,20):[];
       let rawSize=0;next=next.filter((item,index)=>{const size=JSON.stringify(item).length;rawSize+=size;return index===0||rawSize<=3000000;});
       while(next.length){
         try{ const packed=encodeHistoryStorage(next);if(packed.length>600000&&next.length>1){next=next.slice(0,next.length-1);continue;}localStorage.setItem(LOCAL_SNAPSHOT_KEY,packed); return true; }
         catch(_){ if(next.length===1)break;next=next.slice(0,next.length-1); }
       }
-      // A failed write must not erase the previous recoverable snapshot.
+      // Keep the synchronous contract honest: an IndexedDB request is not a
+      // saved snapshot until its transaction and read-back both complete.
+      if(typeof indexedDB!=='undefined'&&typeof queueDurableSnapshots==='function')queueDurableSnapshots(Array.isArray(list)?list:[]);
       return false;
     }
     function snapshotSummary(payload){
@@ -2904,6 +2950,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       return `${list.length} 张排单${completed?`，${completed} 张已完成`:''}${names?`：${names}${list.length>5?'…':''}`:''}`;
     }
     function recordLocalSnapshot(reason='自动保存',force=false){
+      saveLocalSnapshots.pending=null;
       if(isLoadingSheet) return false;
       const now=Date.now();
       if(!force&&now-lastLocalSnapshotAt<30000)return false;
@@ -2919,8 +2966,63 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
         list.unshift({id:`snap_${now}_${Math.random().toString(36).slice(2,7)}`,workspaceCode:String(syncCode||''),workspaceName:currentWorkspace()?.name||'本机数据',createdAt:new Date(now).toISOString(),reason,summary:snapshotSummary(payload),payload});
         const ok=saveLocalSnapshots(list);
         if(ok){ lastLocalSnapshotAt=now; lastLocalSnapshotSignature=signature; }
+        else if(saveLocalSnapshots.pending)saveLocalSnapshots.pending.then(saved=>{if(saved&&now>=lastLocalSnapshotAt){lastLocalSnapshotAt=now;lastLocalSnapshotSignature=signature;}}).catch(()=>{});
         return ok;
       }catch(error){ console.warn('本机快照保存失败',error); return false; }
+    }
+    async function recordLocalSnapshotDurably(reason,force=true){
+      try{
+        captureActiveSheet();const code=String(syncCode||''),signature=JSON.stringify(localStatePayload());
+        if(recordLocalSnapshot(reason,force))return true;
+        const job=saveLocalSnapshots.pending;if(!job)return false;
+        const ok=await job;
+        captureActiveSheet();
+        if(code!==String(syncCode||'')||signature!==JSON.stringify(localStatePayload())){saveLocalSnapshots.lastError='快照保存期间数据已变化，原数据保留，请重试本次操作';return false;}
+        return ok===true;
+      }catch(error){saveLocalSnapshots.lastError=String(error.message||error);return false;}
+    }
+    async function repairLocalStorageCapacity(retry=true){
+      if(repairLocalStorageCapacity.busy)return false;
+      repairLocalStorageCapacity.busy=true;
+      try{
+        if(typeof indexedDB==='undefined')throw new Error('独立备份库不可用，未移除任何缓存');
+        // Migrate only known historical/cache records with existing durable
+        // readers. The active project and all account/session keys stay put.
+        await hydrateDurableSnapshots();
+        const snapshotRaw=localStorage.getItem(LOCAL_SNAPSHOT_KEY);
+        if(snapshotRaw){
+          const list=decodeHistoryStorage(snapshotRaw,null);if(!Array.isArray(list))throw new Error('旧快照无法验证，未迁移');
+          await queueDurableSnapshots(list);
+          const migrated=await workspaceCopyStore(DURABLE_SNAPSHOTS_KEY);
+          if(!Array.isArray(migrated)||list.some(item=>!migrated.some(saved=>saved.id===item.id&&JSON.stringify(saved)===JSON.stringify(item))))throw new Error('旧快照仍保存在原缓存，独立库尚未验证成功，未移除原记录');
+          if(localStorage.getItem(LOCAL_SNAPSHOT_KEY)===snapshotRaw)localStorage.removeItem(LOCAL_SNAPSHOT_KEY);
+        }
+        const keys=[];for(let i=0;i<localStorage.length;i++){const key=localStorage.key(i);if(/^ggzRealtimeBaseline_v1:|^ggzWorkspaceLocal_v2:/.test(key||''))keys.push(key);}
+        for(const key of keys){
+          const raw=localStorage.getItem(key);if(!raw)continue;let value;
+          try{value=decodeHistoryStorage(raw,null);}catch(_){continue;}
+          let target='';
+          if(key==='ggzRealtimeBaseline_v1:'+value?.code&&value?.userId&&value.code&&Number.isSafeInteger(value.revision)&&Array.isArray(value.state?.sheets))target='ggzRealtimeBaselineDurable_v1:'+value.userId+':'+value.code;
+          if(key.startsWith('ggzWorkspaceLocal_v2:')&&value?.userId&&value.code&&key==='ggzWorkspaceLocal_v2:'+value.userId+':'+value.code&&value.payload?.workspaceBinding?.userId===value.userId&&value.payload?.workspaceBinding?.code===value.code&&Array.isArray(value.payload?.sheets))target=key;
+          if(!target)continue;
+          const existing=await workspaceCopyStore(target);
+          if(target.startsWith('ggzWorkspaceLocal_v2:')){
+            if(existing&&JSON.stringify(existing)===JSON.stringify(value)&&localStorage.getItem(key)===raw)localStorage.removeItem(key);
+            continue;
+          }
+          if(existing&&target.startsWith('ggzRealtimeBaselineDurable_v1:')&&existing.revision===value.revision&&JSON.stringify(existing.state)!==JSON.stringify(value.state))continue;
+          await workspaceCopyStore(target,value,true);const check=await workspaceCopyStore(target);
+          const verified=target.startsWith('ggzRealtimeBaselineDurable_v1:')?(check?.userId===value.userId&&check.code===value.code&&check.revision>=value.revision&&Array.isArray(check.state?.sheets)):JSON.stringify(check)===JSON.stringify(value);
+          if(verified&&localStorage.getItem(key)===raw)localStorage.removeItem(key);
+        }
+        if(retry){
+          captureActiveSheet();const saved=persistLocalState();
+          if(saved==='failed')throw new Error(persistLocalState.lastError||'当前项目仍无法写入，原页面和独立快照均保留');
+          if($('localStatus'))$('localStatus').textContent=saved==='full'?'本机已保存':'本机已轻量保存';
+        }
+        return true;
+      }catch(error){repairLocalStorageCapacity.lastError=String(error.message||error);console.warn('安全存储迁移未完成',error);return false;}
+      finally{repairLocalStorageCapacity.busy=false;}
     }
     function sheetSnapshotMatchScore(snapshotSheet,currentSheet){
       if(!snapshotSheet||!currentSheet) return -1;
@@ -2939,6 +3041,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       return bestScore>0?best:null;
     }
     async function restoreLocalSnapshotDialog(wholeGroup=false){
+      try{await hydrateDurableSnapshots();}catch(error){console.warn('保留旧快照读取路径',error);}
       const list=loadLocalSnapshots().filter(item=>item.workspaceCode===undefined||item.workspaceCode===String(syncCode||''));
       if(!list.length){ await appAlert('这个浏览器里还没有可恢复的本机快照。以后每次保存会自动留下最近版本。','本机快照'); return; }
       if(wholeGroup){ await restoreWholeGroupSnapshotDialog(list); return; }
@@ -3003,7 +3106,8 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
     async function cleanLocalSnapshots(){
       captureActiveSheet();
       const oldUndo=localStorage.getItem(UNDO_STORAGE_KEY),oldSnapshots=localStorage.getItem(LOCAL_SNAPSHOT_KEY);
-      downloadBackup({...deepClone(localStatePayload()),savedUndoHistory:oldUndo,savedProjectSnapshots:oldSnapshots},'全部数据与旧快照-清理前备份.json');
+      try{await hydrateDurableSnapshots();}catch(_){}
+      downloadBackup({...deepClone(localStatePayload()),savedUndoHistory:oldUndo,savedProjectSnapshots:encodeHistoryStorage(loadLocalSnapshots())},'全部数据与旧快照-清理前备份.json');
       if(!await appConfirm('已发起下载完整备份。请先确认文件已保存，再清理。\n\n只清理本机的旧撤回记录和旧快照，不删除排单、收款退款账或云端数据。清理后不能再用旧撤回记录，旧快照已保存在下载文件里。','安全清理旧快照','已下载备份，清理'))return;
       if(oldUndo!==localStorage.getItem(UNDO_STORAGE_KEY)||oldSnapshots!==localStorage.getItem(LOCAL_SNAPSHOT_KEY)){await appAlert('等待期间记录有更新，请重新清理，避免删除未备份的新记录。');return;}
       localStorage.removeItem(UNDO_STORAGE_KEY);localStorage.removeItem(LOCAL_SNAPSHOT_KEY);
@@ -3070,7 +3174,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       if($('localStatus')){ $('localStatus').textContent=localSaved==='full'?'本机已保存':(localSaved==='light'?'本机已轻量保存':'本机保存失败'); $('localStatus').style.color=localSaved==='failed'?'var(--bad)':(localSaved==='light'?'var(--warn)':'var(--ok)'); }
       if(localSaved==='failed'){
         localRevision++;
-        if(!options.transactional&&typeof pauseRealtimeForSafety==='function')pauseRealtimeForSafety('本机保存失败，已暂停同步，请先导出备份并保持此页打开');
+        if(!options.transactional&&typeof pauseRealtimeForSafety==='function')pauseRealtimeForSafety('本机保存失败，已暂停同步：'+(persistLocalState.lastError||'浏览器存储拒绝写入')+'；请导出备份并保持此页打开，可点“修复本机保存”安全重试');
         return false;
       }
       if(!applyingCloud&&!applyingCollab&&options.initializing!==true){
@@ -3393,6 +3497,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
     }
     function closeSheetTypes(){sheetTypesDraft=null;$('sheetTypesOverlay').hidden=true;$('sheetTypesOverlay').classList.remove('is-open');document.body.classList.remove('sheet-types-open');}
     async function applySheetTypes(clear=false){
+      await repairLocalStorageCapacity(false);
       const draft=sheetTypesDraft;if(!draft||!draft.selected.size)return;
       const name=clear?'':$('sheetTypeName').value.trim().slice(0,24);if(!clear&&!name){await appAlert('请选择或输入一个类型。');return;}
       if(name==='__unclassified__'){await appAlert('请换一个类型名称。');return;}
@@ -4550,7 +4655,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
         const verified=await readCollabPublication(getCloudClient(code),code);
         if(code!==String(syncCode||'')||current.revision!==localRevision||Number(verified?.revision)!==Number(remote.revision)||!collabStatesEqual(verified?.state,remote.state))throw new Error('确认期间有新修改，未应用，请重新核对');
         const desired=split?split.payload:deepClone(current.uiCloud);if(answer==='cloud'&&entry.root==='$project'){if(Object.prototype.hasOwnProperty.call(remote.state,entry.id))desired[entry.id]=deepClone(remote.state[entry.id]);else delete desired[entry.id];}else if(answer==='cloud'){const list=desired[entry.root]||[],index=list.findIndex(x=>id(x)===entry.id);if(cloud){if(index>=0){if(entry.paths?.length){copyRealtimeConflictPaths(list[index],cloud,entry.paths);}else if(entry.fields?.length){for(const field of entry.fields){if(Object.prototype.hasOwnProperty.call(cloud,field))list[index][field]=deepClone(cloud[field]);else delete list[index][field];}}else list[index]=deepClone(cloud);}else list.push(deepClone(cloud));}else if(index>=0)list.splice(index,1);}
-        if(!recordLocalSnapshot('局部同步核对选择前',true))throw new Error('本机快照保存失败，未应用');
+        if(!await recordLocalSnapshotDurably('局部同步核对选择前',true))throw new Error('本机快照保存失败，未应用');
         const oldEntries=realtimeHeldScopes.entries,oldActive=typeof activeSheetId==='undefined'?null:activeSheetId;realtimeHeldScopes.entries=oldEntries.filter(x=>x!==entry);
         if(split)for(const added of split.additionalHeld){realtimeHeldScopes.entries=realtimeHeldScopes.entries.filter(x=>x.root!==added.root||x.id!==added.id);realtimeHeldScopes.entries.push(added);}
         try{
@@ -4575,7 +4680,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
         if(!await appConfirm('将当前整组暂停转换为逐项隔离：正常、不冲突的修改继续同步；冲突表和项目设置保留本机，在明细中展示双方原值。\n不会在这里选择本机或云端覆盖，也不会整组替换。先保存本机快照。','恢复正常范围的同步','隔离冲突并继续'))return;
         const verified=await readCollabPublication(client,code);
         if(review!==pendingRealtimeReview||code!==syncCode||current.revision!==localRevision||Number(verified?.revision)!==Number(latest.revision)||!collabStatesEqual(verified?.state,latest.state))throw new Error('确认期间有新修改，未处理，请重试');
-        if(!recordLocalSnapshot('整组暂停转逐项隔离前',true))throw new Error('本机快照未保存，未处理');
+        if(!await recordLocalSnapshotDurably('整组暂停转逐项隔离前',true))throw new Error('本机快照未保存，未处理');
         if(classified.real.length||layoutConflict){holdRealtimeConflicts({base:review.base,server:verified.state,version:Number(verified.revision),uiCloud:current.uiCloud,revision:current.revision,real:classified.real,identityRoots:classified.identityRoots,conflictScopes:classified.conflictScopes,layoutConflict,laterOps:classified.pending,intent:classified.intent},code);}
         else{const display=preserveMatchingLocalImages(applyCollabOps(deepClone(verified.state),classified.pending),current.local,current.uiCloud);if(isColumnListEditing()||!installCollabState(display))throw new Error('正在编辑，未处理');collabBaseline=deepClone(verified.state);collabRevision=Number(verified.revision);collabNeedsSend=classified.pending.length>0;pendingRealtimeReview=null;}
         collabEnabled=true;realtimeRejectedRetry={key:'',count:0};restoredSnapshotPendingUpload=false;cloudConflictPaused=false;
@@ -4754,7 +4859,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
         for(const field of realtimeProjectFields())if(!collabStatesEqual(current.uiCloud[field],remote.state[field]))entries.push({root:'$project',id:field,name:'项目设置 · '+realtimeProjectFieldName(field),fields:null});
         if(!await appConfirm('本机缺少旧同步基线。现在可用最新实时协作版本建立安全连接：\n本机所有内容保持不变，不读取旧备份，不自动覆盖双方数据。\n'+entries.length+' 项现有差异仅列为待核对，不自动选本机或云端；没有差异的字段和之后正常修改继续同步。\n钱、名单、到货发货有差异时仍保留双方，需明确选择。','保留双方数据恢复连接','建立安全连接'))return false;
         if(code!==String(syncCode||'')||userId!==(authCurrentUser?.id||'')||current.revision!==localRevision||cloudPublishingCollab)throw new Error('确认期间本机或账号有新变化，尚未建立连接，请重新点击恢复');
-        if(!recordLocalSnapshot('缺少基线安全重连前',true))throw new Error('本机快照保存失败，请先导出备份');
+        if(!await recordLocalSnapshotDurably('缺少基线安全重连前',true))throw new Error('本机快照保存失败，请先导出备份');
         const oldScopes=realtimeHeldScopes,oldBase=collabBaseline,oldRevision=collabRevision;
         try{
           realtimeHeldScopes={code:String(code),userId:authCurrentUser?.id||'',entries};persistRealtimeHeld();
@@ -5907,7 +6012,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
     ggz.removeColumn=async id=>{
       const context=activeSheetId;
       if(!await appConfirm('确定删除这一列吗？该列已生成的配比数据也会一并清除。','删除谷子列','确认删除')||context!==activeSheetId) return;
-      if(!recordLocalSnapshot('删除谷子列前',true)){await appAlert('删除前快照未能保存，请先导出 JSON 备份；本次没有删除。');return;}removeColumnData(id);
+      if(!await recordLocalSnapshotDurably('删除谷子列前',true)){await appAlert('删除前快照未能保存，请先导出 JSON 备份；本次没有删除。');return;}removeColumnData(id);
       saveState(); renderColdBundleConfiguration(); renderColumnList(); renderPricingGroups(); recalc();
     };
     let batchColumnsContext=null;
@@ -5930,7 +6035,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       const occupied=ids.reduce((n,id)=>n+(allocations[id]||[]).filter(Boolean).length,0);
       if(!await appConfirm(`只删除当前表的 ${ids.length} 列谷子，涉及 ${occupied} 个排单位置。\n相应排单、到货、发货标记及拼盒关系会移除；收款汇总金额可能变化，已保存账单和历史存档不会自动清除。\n原表和其他表不受影响。删除前会保存本机快照。`,'批量删除谷子','确认删除'))return;
       if(!valid()){closeBatchColumns();await appAlert('确认期间表格已变化，本次没有删除，请重新选择。');return;}
-      if(!recordLocalSnapshot('批量删除谷子前',true)){await appAlert('删除前快照未能保存，请先导出 JSON 备份；本次没有删除。');return;}
+      if(!await recordLocalSnapshotDurably('批量删除谷子前',true)){await appAlert('删除前快照未能保存，请先导出 JSON 备份；本次没有删除。');return;}
       const before=deepClone(sheets);
       ids.forEach(removeColumnData);closeBatchColumns();
       if(!saveState({snapshotReason:'批量删除谷子后',forceSnapshot:true,flushCollabNow:true})){sheets=before;applySheet(sheets.find(s=>s.id===context.sheet));saveState({skipSnapshot:true});await appAlert('本机保存失败，已还原本次删除。');}
@@ -6553,7 +6658,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       ordinaryMergeSaving=true;$('combinedOrderSaveBtn').disabled=true;
       try{const {before,plan,signature,code}=ordinaryMergeReview;
         captureActiveSheet();if(code!==String(syncCode||'')||signature!==JSON.stringify(localStatePayload()))throw new Error('核对期间数据发生变化，请返回选择后重新核对。');
-        if(!recordLocalSnapshot('真正合并排单前',true))throw new Error('合并前快照未保存，本次未修改。请先处理本机存储空间。');
+        if(!await recordLocalSnapshotDurably('真正合并排单前',true))throw new Error('合并前快照未保存，本次未修改。请先处理本机存储空间。');
         sheets=plan.payload.sheets;extraFees=plan.payload.extraFees;activeSheetId=plan.merged.id;applySheet(sheets.find(s=>s.id===activeSheetId));
         if(!saveState({skipSnapshot:true,flushCollabNow:true,transactional:true})){const detail=persistLocalState.lastError||'浏览器未能写入数据';sheets=before.sheets;extraFees=before.extraFees;activeSheetId=before.activeSheetId;applySheet(sheets.find(s=>s.id===activeSheetId));const rollbackSaved=persistLocalState()!=='failed';throw new Error('浏览器保存未完成，'+(rollbackSaved?'已还原并保存原表原账':'内存中已还原原表原账，请立即导出备份并保持此页打开')+'；未提交本次合并。原因：'+detail.slice(0,140)+'。请勿清除网站数据。');}
         $('combinedOrderDialog').close();resetOrdinaryMergeReview();renderSheetTabs();renderColumnList();renderMatrix();renderPaymentSummary();renderSharePaymentSummary();renderDispatch();
@@ -6652,7 +6757,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
         if(!await appConfirm(`${operation==='remove'?'撤销':'记录'} ${count} 件${stage==='china'?'国内':'岛内'}到货${operation==='remove'?'':'，日期 '+date}？\n会写回各自原排单，仅改到货；不改均摊、已收金额或国际账目。`,'合并排单到货','确认'))return;
         captureActiveSheet();if(code!==String(syncCode||'')||JSON.stringify(combinedOrderActive())!==groupSignature)throw new Error('合并范围已变化，请重新选择');
         plans=buildCombinedArrivalPlan(sheets,refs,stage,date,operation);if(signature!==JSON.stringify(plans))throw new Error('确认期间原排单发生变化，请重新核对');
-        if(!recordLocalSnapshot('合并排单到货前',true))throw new Error('到货前快照未保存，请先导出 JSON 备份');
+        if(!await recordLocalSnapshotDurably('合并排单到货前',true))throw new Error('到货前快照未保存，请先导出 JSON 备份');
         const before=plans.map(p=>{const s=sheets.find(s=>s.id===p.sheetId);return {sheet:s,field:p.field,had:Object.hasOwn(s,p.field),store:deepClone(s[p.field]||{}),hadHistory:Object.hasOwn(s,'logisticsArrivalHistory'),history:deepClone(s.logisticsArrivalHistory||[])};});
         try{
           for(const p of plans){const s=sheets.find(s=>s.id===p.sheetId);s[p.field]=s[p.field]||{};for(const change of p.changes){if(change.after)s[p.field][change.key]=change.after;else delete s[p.field][change.key];}s.logisticsArrivalHistory=[...(s.logisticsArrivalHistory||[]),{id:'arrival_'+Date.now()+'_'+Math.random().toString(36).slice(2,7),at:Date.now(),stage,date,operation,field:p.field,changes:deepClone(p.changes)}].slice(-5);}
@@ -7740,7 +7845,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
         const plan=buildLegacyCashBatchPlan(original,draft.values);if(!plan.completed.length)throw new Error('还没有填完整的人。请填齐一个人的所有缺失项目再保存，其他人可以暂时留空。');
         if(!await appConfirm('本次补齐 '+plan.completed.length+' 人、'+plan.changed.length+' 项历史累计金额：\n'+plan.changed.map(x=>x.key+' · '+x.label+' '+money(x.amount)).join('\n')+'\n\n这些是历史金额确认，不是新增收款或再次退款。未填完整的 '+plan.remaining+' 人保持不变。请确认来自实际流水；保存前先留快照。','批量补齐历史金额','备份并保存'))return;
         captureActiveSheet();if(!valid()||!canViewCashLedger())throw new Error('确认期间账目或权限变化，未保存，请重新打开核对。');
-        if(!recordLocalSnapshot('批量补齐历史金额前',true))throw new Error('快照保存失败，未修改记录；请先导出 JSON 备份。');
+        if(!await recordLocalSnapshotDurably('批量补齐历史金额前',true))throw new Error('快照保存失败，未修改记录；请先导出 JSON 备份。');
         const before=deepClone(original);sheets[sheets.findIndex(s=>s.id===draft.sheetId)]=plan.sheet;applySheet(plan.sheet);let saved=false;try{saved=saveState();}catch(_){}
         if(!saved){sheets[sheets.findIndex(s=>s.id===draft.sheetId)]=before;applySheet(before);throw new Error('保存失败，已还原原记录。');}
         draft.signature=JSON.stringify(sheets.find(s=>s.id===draft.sheetId));draft.rows=legacyCashUnknownRows(plan.sheet);plan.completed.forEach(key=>delete draft.values[key]);renderPaymentSummary();renderLegacyCashBatch();$('legacyCashBatchStatus').textContent=plan.remaining?'已补齐 '+plan.completed.length+' 人，剩 '+plan.remaining+' 人；已补齐的人不会再因缺历史金额被拦住。':'已补齐 '+plan.completed.length+' 人，当前无需补齐。可关闭窗口继续收款。';
@@ -8492,9 +8597,16 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       const batches=new Map();(rows||[]).forEach(row=>{const id=extraFeeArrivalBatchId(row);if(!id)return;const stamp=String(row.createdAt||row.batchDate||'');if(!batches.has(id))batches.set(id,{id,unpaid:false,stamp:''});const item=batches.get(id);item.unpaid=item.unpaid||row.paid!==true;if(stamp>item.stamp)item.stamp=stamp;});
       return [...batches.values()].sort((a,b)=>Number(b.unpaid)-Number(a.unpaid)||b.stamp.localeCompare(a.stamp)||b.id.localeCompare(a.id))[0]?.id||'all';
     }
+    function recoveredInternationalBillTitle(rows){
+      // Display-only recovery: identify the existing bill by independent lines,
+      // never by a mutable title. No amounts, owners, statuses or dates change.
+      const has=(person,amount,item)=>(rows||[]).some(row=>row.person===person&&Math.round(Number(row.amount)*100)===amount&&String(row.items||row.note||'').includes(item));
+      return has('3K',540,'生写西格')&&has('阿卡',2596,'炎角双人立牌')&&has('辣条',591,'生写成华')?'12.21 Tos 泽兹&角醒猎人 到货国际':'';
+    }
     function extraFeeCurrentTitle(){
       if(extraFeeBatchFilter==='all')return extraFeeRowsForScope().find(row=>String(row.allBatchDisplayTitle||'').trim())?.allBatchDisplayTitle||'全部追加费用 · 全部批次';
-      const rows=extraFeeRowsForScope().filter(row=>extraFeeArrivalBatchId(row)===extraFeeBatchFilter),custom=rows.find(row=>String(row.batchDisplayTitle||'').trim())?.batchDisplayTitle;
+      const rows=extraFeeRowsForScope().filter(row=>extraFeeArrivalBatchId(row)===extraFeeBatchFilter),recoveredTitle=recoveredInternationalBillTitle(rows),custom=rows.find(row=>String(row.batchDisplayTitle||'').trim())?.batchDisplayTitle;
+      if(recoveredTitle)return recoveredTitle;
       if(custom)return custom;
       if(extraFeeBatchFilter===defaultExtraFeeBatch(extraFees.map(row=>({...row,paid:true})))&&extraFeeTitle&&extraFeeTitle!=='追加费用收款')return extraFeeTitle;
       const label=$('extraFeeBatchSelect')?.selectedOptions?.[0]?.textContent||extraFeeBatchFilter.replace(/^arrival:/,'');return label+' · 追加费用';
@@ -8528,6 +8640,10 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
         const date=String(row.batchDate||extraFeeVisibleDate(row)||id.replace(/^arrival:/,'')).trim();
         if(!map.has(id)){const batch=batches.find(b=>b.id===id);map.set(id,{id,label:`${date||'未命名'} 到货${batch?.sheet?' · '+batch.sheet:''}`});}
       });
+      for(const entry of map.values()){
+        const rows=scopedRows.filter(row=>extraFeeArrivalBatchId(row)===entry.id),title=recoveredInternationalBillTitle(rows)||rows.find(row=>String(row.batchDisplayTitle||'').trim())?.batchDisplayTitle;
+        if(title)entry.label=title+' · 原批次 '+entry.label;
+      }
       const options=[...map.values()].sort((a,b)=>String(b.id).localeCompare(String(a.id)));
       select.innerHTML='<option value="all">全部账单批次（汇总）</option>'+options.map(b=>{const info=extraFeeBatchAvailability(b.id,extraFees,extraFeeArchives),state=info.count?(info.unpaid?`未收 ${info.unpaid} 笔`:`已收齐 ${info.count} 笔`):(info.archives.length?'仅历史备份有账单':'尚未生成费用');return `<option value="${escapeAttr(b.id)}">${escapeHtml(b.label+' · '+state)}</option>`;}).join('');
       const context=`${String(syncCode||'local')}::live-bills`;let chosen=current;
@@ -9457,7 +9573,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
     $('cloudDownloadBtn').addEventListener('click',manualReadOrDownloadCloud);
     $('groupSnapshotInfoBtn').addEventListener('click',showLocalSnapshotInfo);
     $('resolveRealtimeReviewBtn').addEventListener('click',resolveRealtimeReview);
-    $('manualGroupSnapshotBtn').addEventListener('click',async()=>{const saved=recordLocalSnapshot('手动保存快照',true);await appAlert(saved?'已保存当前协作组的本机快照，包含全部排单及账目。它只在当前浏览器，请另导出 JSON 作为独立备份。':'快照未能保存，可能没有有效数据或浏览器空间不足。请先导出 JSON，勿清缓存。');});
+    $('manualGroupSnapshotBtn').addEventListener('click',async()=>{const saved=await recordLocalSnapshotDurably('手动保存快照',true);await appAlert(saved?'已保存当前协作组的本机快照，包含全部排单及账目。它只在当前浏览器，请另导出 JSON 作为独立备份。':'快照未能保存：'+(saveLocalSnapshots.lastError||'没有有效数据或浏览器存储不可用')+'。请先导出 JSON，勿清缓存。');});
 
     $('addColumnBtn').addEventListener('click',()=>{ addColumn('新角色'+(columns.length+1),[], 'avg',0,0); saveState(); renderColumnList(); recalc(); });
     $('saveColumnsToCatalogBtn').addEventListener('click',()=>{ saveColumnsToCatalog(); const b=$('saveColumnsToCatalogBtn'),old=b.textContent;b.textContent='已保存';setTimeout(()=>b.textContent=old,1200); });
@@ -11376,7 +11492,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       const after=autoRecords.filter(record=>keys.has(record.key)).map(record=>(record.name||record.key)+'：自动应收 '+money(record.g?.expected||0)+'；待退 '+money(record.refund||0)+'；待补 '+money(record.due||0)).join('\n');
       if(!await appConfirm('以下手动值正在影响转单：\n'+details+'\n\n恢复后：\n'+after+'\n\n只清除本次转单双方的手动应收、待退补覆盖；已收款、已退款、已补款和历史转账不动。先保存快照，再恢复。恢复后仍需重新核对转单，不会自动转出。','核对手动金额','备份并恢复自动计算'))return false;
       captureActiveSheet();if(code!==String(syncCode||'')||id!==activeSheetId||signature!==JSON.stringify(sheets.find(sheet=>sheet.id===id))){await appAlert('确认期间表格或账目发生变化，本次未恢复，请重新核对。');return false;}
-      if(!recordLocalSnapshot('恢复转单自动计算前',true)){await appAlert('恢复前快照未能保存，本次没有修改，请先导出 JSON 备份。');return false;}
+      if(!await recordLocalSnapshotDurably('恢复转单自动计算前',true)){await appAlert('恢复前快照未能保存，本次没有修改，请先导出 JSON 备份。');return false;}
       const draft=deepClone(transferPreviewRows.length?transferPreviewRows:checks.map(entry=>entry.row));
       const before=deepClone(original);plan.sheet.paymentManualResetHistory=[...(original.paymentManualResetHistory||[]),{at:new Date().toISOString(),people:plan.people,removed:deepClone(plan.items)}].slice(-20);
       sheets[sheets.findIndex(sheet=>sheet.id===id)]=plan.sheet;applySheet(plan.sheet);
@@ -14054,6 +14170,12 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
     $('groupSnapshotsBtn').addEventListener('click',()=>restoreLocalSnapshotDialog(true));
     $('cleanLocalSnapshotsBtn').addEventListener('click',cleanLocalSnapshots);
     $('cleanCacheBtn').addEventListener('click',cleanLocalSnapshots);
+    $('repairLocalStorageBtn').addEventListener('click',async()=>{
+      captureActiveSheet();
+      downloadBackup(deepClone(localStatePayload()),'修复本机保存前-当前完整备份.json');
+      const ok=await repairLocalStorageCapacity(true);
+      await appAlert(ok?'本机保存已成功。旧快照及缓存副本已在独立备份库校验保留，钱、名单、到货发货未修改。请重试刚才的分类或追加；同步仍暂停时再点重试连接。':'本机保存仍未完成，未覆盖当前数据，也未强行继续追加。具体原因：'+(repairLocalStorageCapacity.lastError||'未知存储错误'));
+    });
     $('exportImportTemplateBtn').addEventListener('click',()=>{
       if(typeof XLSX==='undefined'){ alert('Excel 组件尚未加载，请联网后重试'); return; }
       const templateColumns=columns.length?columns:Array.from({length:8},(_,i)=>({name:`谷子${i+1}`,mode:'avg',priceAdj:0,fixedPrice:0,sourceJpyPrice:0,promotionPoints:1}));
@@ -14160,7 +14282,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       if(!plan.removed.length){await appAlert('两表指定串入账务已清理，无需重复操作。');return false;}
       if(!await appConfirm('只清理「11.13 东京站扫街」与「10.31 东京扫街」中已确认来自 TOS/EA相卡的账务副本。\n当前共 '+plan.removed.length+' 个字段。\n当前名单、谷子列、真实收款及转单历史、金额设置、到货发货、国际账单不修改。其他所有表不替换。\n若相关人员已加入有效名单、已有本表流水、金额或来源变化，会停止清理。\n将先下载完整修复前备份。','东京两表串入账务清理','确认定向清理'))return false;
       captureActiveSheet();if(code!==String(syncCode||'')||signature!==JSON.stringify(localStatePayload()))throw new Error('确认期间数据变化，未清理。');
-      if(!recordLocalSnapshot('东京两表账务清理前',true))throw new Error('修复前快照保存失败，未修改。');
+      if(!await recordLocalSnapshotDurably('东京两表账务清理前',true))throw new Error('修复前快照保存失败，未修改。');
       downloadBackup(before,'东京两表账务清理前-完整备份.json');sheets=plan.payload.sheets;applySheet(sheets.find(s=>s.id===activeSheetId));
       if(!saveState({snapshotReason:'东京两表账务清理后',skipSnapshot:true,flushCollabNow:true})){sheets=before.sheets;applySheet(sheets.find(s=>s.id===activeSheetId));persistLocalState();throw new Error('保存失败，已还原原表，未提交清理。');}
       renderSheetTabs();renderColumnList();renderMatrix();renderPaymentSummary();renderSharePaymentSummary();await appAlert('两表指定串入账务副本已清理，名单和到货发货未修改。请确认顶部同步成功；暂停时不要强制覆盖云端。');return true;
@@ -14184,7 +14306,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       if(!plan.removed.length){await appAlert('画报的指定串入字段已不存在，无需重复修复。');return false;}
       if(!await appConfirm('仅清理「11.6 十二支画报」中已确认串入的隐藏名单、cj/矮矮/辣条三笔外表收款及对应商品快照。\n画报真实名单、转单、收款历史、金额设置、到货发货不变。\n东京站、10.31 和其他所有表不修改。\n将先保存并下载完整修复前备份。','画报定向清理','确认清理'))return false;
       captureActiveSheet();if(code!==String(syncCode||'')||signature!==JSON.stringify(localStatePayload()))throw new Error('确认期间数据变化，请重新导入修复文件。');
-      if(!recordLocalSnapshot('画报定向清理前',true))throw new Error('修复前快照保存失败，未修改。');
+      if(!await recordLocalSnapshotDurably('画报定向清理前',true))throw new Error('修复前快照保存失败，未修改。');
       downloadBackup(before,'画报定向清理前-完整备份.json');
       sheets=plan.payload.sheets;applySheet(sheets.find(s=>s.id===activeSheetId));
       if(!saveState({snapshotReason:'画报定向清理后',skipSnapshot:true,flushCollabNow:true})){
@@ -14217,7 +14339,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       if(!plan.changed.length){await appAlert('这13件已全部标记为2026-12-06到货，没有重复修改。');return true;}
       if(!await appConfirm('只补国内到货日期 2026-12-06：\n画报3件、anime-q10件，共13件；本次缺失 '+plan.changed.length+' 件，已存在 '+plan.already.length+' 件。\npppp对应项不改；钱、名单、买齐、岛内到货、发货、国际账单和其他表不改。\n当前名单或到货日期不匹配时整次停止。操作前保留完整本机备份。','13件国内到货定向补齐','备份并只补到货'))return false;
       captureActiveSheet();if(code!==String(syncCode||'')||signature!==JSON.stringify(localStatePayload()))throw new Error('确认期间数据变化，未应用，请重新导入补丁');
-      if(!recordLocalSnapshot('补13件国内到货前',true))throw new Error('修复前快照保存失败，未修改');
+      if(!await recordLocalSnapshotDurably('补13件国内到货前',true))throw new Error('修复前快照保存失败，未修改');
       downloadBackup(before,'补13件到货前-完整本机备份.json');
       const touched=[...new Set(plan.changed.map(p=>p.sheetId))],old=touched.map(id=>{const sheet=sheets.find(s=>s.id===id);return {id,had:Object.prototype.hasOwnProperty.call(sheet,'matrixChinaCells'),value:deepClone(sheet.matrixChinaCells||{})};});
       try{
@@ -14241,11 +14363,15 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       return {payload,sheet,beforeCount:project.sheets.length,afterCount:payload.sheets.length};
     }
     async function appendSingleSheetBackup(incoming){
+      // Make room without touching active business data; unsupported storage
+      // keeps the original synchronous save path and safety checks intact.
+      await repairLocalStorageCapacity(false);
       captureActiveSheet();const before=deepClone(localStatePayload()),code=String(syncCode||''),signature=JSON.stringify(before);let plan;
       try{plan=buildSingleSheetAppendPlan(before,incoming);}catch(error){await appAlert(error.message);return false;}
       if(!await appConfirm(`只追加「${plan.sheet.name}」这一张？\n当前 ${plan.beforeCount} 张 → 追加后 ${plan.afterCount} 张。\n现有表、均摊、收款、国际和历史存档不替换。\n新表使用新 ID，不覆盖现有同 ID 的表。`,'追加一张，不覆盖','确认追加'))return false;
       captureActiveSheet();if(code!==String(syncCode||'')||signature!==JSON.stringify(localStatePayload())){await appAlert('确认期间数据变化，请重新追加。');return false;}
-      if(!recordLocalSnapshot('追加单表前',true)){await appAlert('追加前快照未保存，本次没有修改。');return false;}
+      if(!await recordLocalSnapshotDurably('追加单表前',true)){await appAlert('追加前快照未保存，本次没有修改。原因：'+(saveLocalSnapshots.lastError||'浏览器存储不可写，请点“修复本机保存”后重试'));return false;}
+      captureActiveSheet();if(code!==String(syncCode||'')||signature!==JSON.stringify(localStatePayload())){await appAlert('快照保存期间数据变化，本次没有追加，请重试。');return false;}
       const oldSeed=sheetIdSeed;sheets=plan.payload.sheets;activeSheetId=plan.sheet.id;sheetIdSeed=plan.payload.sheetIdSeed;applySheet(sheets.find(s=>s.id===activeSheetId));
       if(!saveState({snapshotReason:'追加单表后',skipSnapshot:true,flushCollabNow:true})){sheets=before.sheets;activeSheetId=before.activeSheetId;sheetIdSeed=oldSeed;applySheet(sheets.find(s=>s.id===activeSheetId));persistLocalState();await appAlert('追加保存失败，原表和原账已保留。');return false;}
       renderSheetTabs();renderColumnList();renderMatrix();renderPaymentSummary();renderSharePaymentSummary();await appAlert(`已追加一张，现在共 ${sheets.length} 张。请确认顶部同步成功。`);return true;
@@ -14266,7 +14392,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
           const answer=await appPrompt(`危险操作：当前 ${sheets.length} 张将被文件中的 ${d.sheets.length} 张整体替换。\n若只补一张，请取消并使用“追加一张排单”。\n确实恢复整个项目，请输入：替换全部`,'','恢复整个项目','确认替换');
           if(answer!=='替换全部')return;
           captureActiveSheet();if(importCode!==String(syncCode||'')||importSignature!==JSON.stringify(localStatePayload()))throw new Error('确认期间数据变化，未替换。');
-          if(!recordLocalSnapshot('恢复整个项目前',true))throw new Error('恢复前快照未保存，未替换。');
+          if(!await recordLocalSnapshotDurably('恢复整个项目前',true))throw new Error('恢复前快照未保存，未替换。');
           downloadBackup(deepClone(localStatePayload()),'恢复整个项目前-完整备份.json');
           if(Array.isArray(d.sheets)&&d.sheets.length){
             sheets=d.sheets; itemCatalog=migrateCatalogItems(d.itemCatalog); catalogIdSeed=Math.max(d.catalogIdSeed||1,...itemCatalog.map(x=>(x.catalogId||0)+1)); sheetIdSeed=Math.max(d.sheetIdSeed||1,...sheets.map(s=>(s.id||0)+1));
@@ -14339,6 +14465,9 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
     loadUndoHistory();
     if(loadState()===false){setCloudStatus('本机数据读取失败，已停止保存和同步，原缓存未覆盖','warn');appAlert('本机数据未能读取，已停止自动保存和同步。请保持此页打开，不要清除网站数据；不要使用旧版 HTML 打开此浏览器的数据。');return;}
     recordLocalSnapshot('打开页面时',true);
+    // Only migrate verifiable cache/history copies, never load them over the
+    // active project. Normal operations keep their existing save semantics.
+    repairLocalStorageCapacity(false).catch(error=>console.warn('独立快照库暂未就绪，保留原缓存',error));
     renderWatermarkArchive();
     migrateLegacyColdPromotionDraft();
     rowIdSeed=Math.max(rowIdSeed,...coldPromotionDraftRows.map(row=>(Number(row.id)||0)+1));
