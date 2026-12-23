@@ -258,8 +258,8 @@ html.auth-pending body,html.auth-locked body{overflow:hidden;}
 #matrixTable th small{white-space:normal;line-height:1.25}
 </style>
 <style id="startup-safety-style">#ggzStartup{position:fixed;inset:0;z-index:20000;display:grid;place-items:center;background:#f9f6fa;color:#3a2b40;font:15px/1.7 system-ui,sans-serif}#ggzStartup[hidden]{display:none!important}#ggzStartup>div{max-width:480px;margin:22px;padding:28px;border:1px solid #e6dce9;border-radius:18px;background:white}#ggzStartup button{padding:9px 16px;margin:8px 8px 0 0;border:1px solid #dccadd;border-radius:8px;background:#fff;cursor:pointer}html.boot-loading #appConfirmOverlay{z-index:30000!important}</style>
-<script id="ggz-startup-monitor">(()=>{const start=performance.now(),marks=[];let active=true,timer;const text=s=>{const n=document.getElementById('ggzStartupText');if(n)n.textContent=s;};const mark=s=>{marks.push({stage:s,ms:Math.round(performance.now()-start)});text(s);};window.__ggzStartup={marks,mark,finish(){if(!active)return;mark('页面已就绪');active=false;clearTimeout(timer);document.documentElement.classList.remove('boot-loading');const n=document.getElementById('ggzStartup');if(n)n.hidden=true;},fail(s){if(!active)return;mark(s+'。本机数据未清除；不要导入旧备份或强制上传。');const n=document.getElementById('ggzStartupActions');if(n)n.hidden=false;},get active(){return active;}};window.addEventListener('error',e=>{if(active&&e.message)window.__ggzStartup.fail('启动未完成：'+e.message);});window.addEventListener('unhandledrejection',e=>{if(active)window.__ggzStartup.fail('启动请求未完成：'+String(e.reason?.message||e.reason||'请检查网络'));});timer=setTimeout(()=>{if(active)window.__ggzStartup.fail('连接耗时较长，仍在等待账号或组权限校验');},20000);})();</script></head>
-<body data-version="v4-native-startup"><div id="ggzStartup" role="status" aria-live="polite"><div><h2>谷子调排簿</h2><p id="ggzStartupText">正在启动，业务数据将在组权限校验后显示…</p><div id="ggzStartupActions" hidden><button type="button" onclick="location.reload()">重试加载</button><button type="button" onclick="document.getElementById('ggzStartup').hidden=true">查看登录／连接状态</button></div><small>无需清缓存，不会读取旧备份覆盖当前数据。</small></div></div><noscript>请启用 JavaScript 后打开；本机数据不会在此被清除。</noscript>
+<script id="ggz-startup-monitor">(()=>{const start=performance.now(),marks=[];let active=true,timer;const text=s=>{const n=document.getElementById('ggzStartupText');if(n)n.textContent=s;};const mark=s=>{if(marks.length<128)marks.push({stage:s,ms:Math.round(performance.now()-start)});text(s);};window.__ggzStartup={marks,mark,download(){const a=document.createElement('a'),url=URL.createObjectURL(new Blob([JSON.stringify({format:'ggz-startup-timings-v5',active,marks},null,2)],{type:'application/json'}));a.href=url;a.download='启动耗时-不含业务数据.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);},finish(){if(!active)return;mark('页面已就绪');active=false;clearTimeout(timer);document.documentElement.classList.remove('boot-loading');const n=document.getElementById('ggzStartup');if(n)n.hidden=true;},fail(s){if(!active)return;mark('启动尚未完成');text(s+'。本机数据未清除；不要导入旧备份或强制上传。');const n=document.getElementById('ggzStartupActions');if(n)n.hidden=false;},get active(){return active;}};window.addEventListener('error',e=>{if(active&&e.message)window.__ggzStartup.fail('启动未完成：'+e.message);});window.addEventListener('unhandledrejection',e=>{if(active)window.__ggzStartup.fail('启动请求未完成：'+String(e.reason?.message||e.reason||'请检查网络'));});timer=setTimeout(()=>{if(active)window.__ggzStartup.fail('连接耗时较长，请查看当前阶段或导出启动耗时');},20000);})();</script></head>
+<body data-version="v6-native-startup"><div id="ggzStartup" role="status" aria-live="polite"><div><h2>谷子调排簿</h2><p id="ggzStartupText">正在启动，业务数据将在组权限校验后显示…</p><div id="ggzStartupActions" hidden><button type="button" onclick="location.reload()">重试加载</button><button type="button" onclick="window.__ggzStartup.download()">导出启动耗时</button><button type="button" onclick="document.getElementById('ggzStartup').hidden=true">查看登录／连接状态</button></div><small>无需清缓存，不会读取旧备份覆盖当前数据。</small></div></div><noscript>请启用 JavaScript 后打开；本机数据不会在此被清除。</noscript>
 <div id="dc-root">
 
 <div id="authGate" class="auth-gate" role="dialog" aria-modal="true" aria-labelledby="authTitle">
@@ -352,7 +352,7 @@ html.auth-pending body,html.auth-locked body{overflow:hidden;}
     <button id="cloudUploadBtn" class="btn-primary">上传云端</button>
     <button id="cloudDownloadBtn" class="btn-ghost">读取／下载云端</button>
     <button id="manualGroupSnapshotBtn" class="btn-ghost" type="button">保存快照</button>
-    <button id="groupSnapshotInfoBtn" class="btn-ghost" type="button">快照说明</button>
+    <button type="button" onclick="window.__ggzStartup.download()">启动耗时</button><button id="groupSnapshotInfoBtn" class="btn-ghost" type="button">快照说明</button>
     <button id="exportUnverifiedWorkspaceBtn" class="btn-ghost" type="button">导出旧版保护副本</button>
     <button id="resolveRealtimeReviewBtn" class="btn-ghost" type="button" hidden>核对未同步修改</button>
     <span id="localStatus">本机已保存</span>
@@ -2277,6 +2277,28 @@ body.export-rendering .cart-count{ font-size:28px; }
     const workspaceStateCache=new Map();
     let workspaceSwitching=false,workspaceSwitchQueued=false,workspaceDataBinding=null;
     let workspaceScopeEpoch=0,workspaceVerifiedUser='',workspaceVerifiedCode='',workspaceReadTarget='',workspaceScopeInstalling=false,workspaceOverviewRequest=0,workspaceCopyTimer=null;
+    let workspaceMembershipCheck={userId:'',epoch:-1,at:0};
+    async function resumeVerifiedWorkspaceOnRefresh(code,autoConnect){
+      const token=workspaceRequestToken(code),proof=workspaceMembershipCheck;
+      if(workspaceScopeReady(code)||workspaceSwitching||String(code)!==String(syncCode)||workspaceDataBinding?.scopeVersion!==3||workspaceDataOwner()!==String(code)||proof.userId!==token.userId||proof.epoch!==token.epoch||Date.now()-proof.at>30000)return false;
+      window.__ggzStartup?.mark('成员权限已确认，正在读取本组独立副本');
+      const cached=await readWorkspaceLocalCopy(code);
+      if(!cached?.baseline?.sheets?.length||!Number.isSafeInteger(Number(cached.revision))||!workspaceRequestCurrent(token)||proof!==workspaceMembershipCheck||!workspaces.some(g=>g.id===String(code)))return false;
+      // Only a v3 copy from this exact account/group is eligible. The primary
+      // payload may contain a newer unsent edit, so never install cached.payload.
+      collabBaseline=deepClone(cached.baseline);collabRevision=Number(cached.revision);collabNeedsSend=!!cached.pending;restoredSnapshotPendingUpload=!!cached.restored;cloudConflictPaused=restoredSnapshotPendingUpload;lastCloudUpdatedAt=cached.updatedAt||'';
+      workspaceVerifiedUser=token.userId;workspaceVerifiedCode=String(code);activeWorkspaceId=String(code);workspaceScopeInstalling=true;
+      try{
+        window.__ggzStartup?.mark('正在恢复本组撤回记录与界面');
+        undoHistoryBySheet=deepClone(cached.undo||{});loadUndoHistory();restoreRealtimeHeld(code);
+        const active=sheets.find(s=>s.id===activeSheetId)||sheets[0];if(!active)throw new Error('本组主缓存为空');applySheet(active);
+        if(!workspaceRequestCurrent(token))throw workspaceScopeError();
+        workspaceScopeInstalling=false;renderWorkspaceUI();setWorkspaceStatus('已打开本组本机副本，正在后台核对实时云端','ok');setCloudStatus('本组内容已显示；同步状态以核对结果为准，尚未声称已同步','warn');
+        window.__ggzStartup?.mark('本组本机数据已就绪');window.__ggzStartup?.finish();
+        if(autoConnect&&!restoredSnapshotPendingUpload)setTimeout(()=>{if(workspaceRequestCurrent(token)&&workspaceScopeReady(code))startCollab(true).then(connected=>{if(workspaceRequestCurrent(token))window.__ggzStartup?.mark(connected?'后台实时连接已完成':'后台实时连接待重试');}).catch(error=>setCloudStatus('后台连接待重试：'+error.message,'warn'));},50);
+        return true;
+      }catch(error){if(workspaceRequestCurrent(token)){workspaceVerifiedUser='';workspaceVerifiedCode='';workspaceScopeInstalling=false;renderWorkspaceUI();}throw error;}
+    }
     function workspaceScopeReady(code=syncCode){
       return !!authCurrentUser?.id&&workspaceVerifiedUser===authCurrentUser.id&&workspaceVerifiedCode===String(code)&&workspaceDataOwner()===String(code)&&workspaces.some(g=>g.id===String(code))&&(activeWorkspaceId===String(code)||workspaceScopeInstalling);
     }
@@ -2467,6 +2489,7 @@ body.export-rendering .cart-count{ font-size:28px; }
       }
       if(workspaceSwitching||cloudBusy||collabSending||collabPolling||collabConnecting||cloudPublishingCollab){setWorkspaceStatus('正在保存或接收数据，请完成后再切组；当前组未改变','warn');renderWorkspaceUI();return false;}
       const owner=workspaceDataBinding?.scopeVersion===3&&workspaceDataOwner()===String(syncCode)&&workspaces.some(g=>g.id===workspaceDataOwner())?workspaceDataOwner():'';
+      if(owner===next&&!workspaceScopeReady()&&await resumeVerifiedWorkspaceOnRefresh(next,autoConnect))return true;
       if(next===syncCode&&owner===next&&workspaceScopeReady()){loadUndoHistory();if(autoConnect&&!collabEnabled)await startCollab(true);renderWorkspaceUI();return true;}
 captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,binding:deepClone(workspaceDataBinding),payload:deepClone(localStatePayload()),base:collabBaseline?deepClone(collabBaseline):null,revision:collabRevision,enabled:collabEnabled,pending:collabNeedsSend,dirty:cloudDirty,restored:restoredSnapshotPendingUpload,paused:cloudConflictPaused,updated:lastCloudUpdatedAt,held:deepClone(realtimeHeldScopes),heldStored:realtimeHeldStored,review:pendingRealtimeReview,undo:deepClone(undoHistoryBySheet),localRevision,reconnectBlocked:collabReconnectBlocked,reconnectAttempts:collabReconnectAttempts,lockOwned:editLockOwned,lockRecord:editLockRecord,lockSupported:editLockSupported,paymentUndo:deepClone(paymentUndoStack)};
       const beforeVerified={user:workspaceVerifiedUser,code:workspaceVerifiedCode},epoch=++workspaceScopeEpoch;
@@ -2477,14 +2500,19 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
         else await preserveUnverifiedWorkspace();
         collabEnabled=false;stopCollabPolling();stopCollabPresence();clearTimeout(collabSendTimer);collabSendTimer=null;clearTimeout(collabReconnectTimer);collabReconnectTimer=null;clearIdleCloudUpload();
         // Fetch is read-only and explicitly scoped to the target group. Never seed it with old UI data.
-        const cached=await readWorkspaceLocalCopy(next);let remote=await readCollabPublication(getCloudClient(next),next),emptyTarget=false;
+        window.__ggzStartup?.mark('正在读取目标组本机副本');const cached=await readWorkspaceLocalCopy(next);
+        window.__ggzStartup?.mark('正在下载目标组实时数据');let remote=await readCollabPublication(getCloudClient(next),next),emptyTarget=false;
+        window.__ggzStartup?.mark('目标组实时数据已收到，正在校验');
         if(epoch!==workspaceScopeEpoch||userId!==(authCurrentUser?.id||'')||before.code!==syncCode||before.localRevision!==localRevision)throw workspaceScopeError();
         if(!cached&&(!remote||(Array.isArray(remote.state?.sheets)&&!remote.state.sheets.length))){
           if(!await appConfirm('目标组目前没有可用的实时排单。\n只打开这个组的全新空白本机页？旧组内容已独立保存，不会复制进来，也不读取或覆盖旧云端备份。\n若这个组应当有旧数据，请取消，先核对账号和组名。','目标组暂无实时数据','确认打开空白本机页'))throw new Error('已取消打开空白组');
           remote={state:blankCollabProjectSnapshot(),revision:0};emptyTarget=true;
         }
         if(!remote?.state||!Array.isArray(remote.state.sheets)||!remote.state.sheets.length||!Number.isSafeInteger(Number(remote.revision)))throw new Error('目标组实时数据不可验证，未读取旧完整备份');
-        if(!owner&&before.binding?.userId===userId&&before.binding?.code===next&&!collabStatesEqual(cloudPublicationState(before.payload),remote.state)){
+        // Ordinary members open their server-authorized group after the old payload
+        // has been durably quarantined above. Never ask them to adjudicate migration.
+        // Owners retain the explicit choice for potentially unsent legacy edits.
+        if(!owner&&workspaces.find(group=>group.id===next)?.role==='owner'&&before.binding?.userId===userId&&before.binding?.code===next&&!collabStatesEqual(cloudPublicationState(before.payload),remote.state)){
           if(!await appConfirm('此账号的旧版本机内容与本组云端不同，已保存独立保护副本。\n为避免把串入的旧表重新传回，本次不会自动合并或上传它。\n是否打开本组当前云端数据？旧版原内容仍保留，可用“导出旧版保护副本”下载。\n如果旧版本机还有未同步的重要修改，请先取消并导出核对。','旧版内容已保护','只打开本组云端'))throw new Error('已保留旧版原内容，未替换；请先导出保护副本核对');
         }
         if(epoch!==workspaceScopeEpoch||userId!==(authCurrentUser?.id||'')||before.localRevision!==localRevision)throw workspaceScopeError();
@@ -2495,7 +2523,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
         collabNeedsSend=!!cached?.pending;cloudDirty=!!cached?.dirty;restoredSnapshotPendingUpload=!!cached?.restored;cloudConflictPaused=restoredSnapshotPendingUpload;lastCloudUpdatedAt=cached?.updatedAt||localStorage.getItem(CLOUD_VERSION_KEY_PREFIX+next)||'';
         undoHistoryBySheet=cached?.undo?deepClone(cached.undo):{};paymentUndoStack.length=0;dispatchBatchShipDraft=null;logisticsCardDraft=null;clearTimeout(intlSplitCalcTimer);intlSplitPreviewRows=[];publicArrivalConfig=null;publicArrivalConfigCode='';publicArrivalPublishedKey='';clearTimeout(publicArrivalTimer);publicArrivalTimer=null;
         activeSheetId=payload.activeSheetId||payload.sheets[0].id;installed=true;
-        if(!installCollabState(payload,{skipHeldOverlay:true,resetTransient:true})||persistLocalState()==='failed')throw new Error('目标组本机数据安装或保存失败');
+        window.__ggzStartup?.mark('正在安装并保存目标组数据');if(!installCollabState(payload,{skipHeldOverlay:true,resetTransient:true})||persistLocalState()==='failed')throw new Error('目标组本机数据安装或保存失败');
         // Known pending edits stay in this group's copy. A protected conflict does not import another group.
         if(autoConnect&&!restoredSnapshotPendingUpload&&collabBaseline){const connected=await startCollab(true);if(!connected&&!restoredSnapshotPendingUpload)throw new Error('目标组实时连接未完成');}
         if(epoch!==workspaceScopeEpoch||userId!==(authCurrentUser?.id||''))throw workspaceScopeError();
@@ -2515,9 +2543,11 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       if(!authCurrentUser||workspaceLoading) return;
       const request=++workspaceOverviewRequest,userId=authCurrentUser.id,epoch=workspaceScopeEpoch;
       workspaceLoading=true; setWorkspaceStatus('正在读取协作组…'); renderWorkspaceUI();
+      window.__ggzStartup?.mark('登录已确认，正在向服务端核验成员权限');
       try{
         const {data,error}=await lockRequest(getAuthClient().rpc('ggz_workspace_overview'),20000,'读取协作组权限'); if(error) throw error;
         if(request!==workspaceOverviewRequest||userId!==authCurrentUser?.id||epoch!==workspaceScopeEpoch)return;
+        workspaceMembershipCheck={userId,epoch,at:Date.now()};window.__ggzStartup?.mark('服务端成员权限已确认');
         const overview=data&&typeof data==='object'?data:{};
         archiveAccess=overview.archive_access===true;
         archivedWorkspaces=archiveAccess&&Array.isArray(overview.archived_groups)?overview.archived_groups:[];
@@ -2616,6 +2646,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       if(sameAccount){authCurrentUser=session.user;authReady=true;return;}
       if(workspaceScopeReady())saveWorkspaceLocalCopy(syncCode).catch(error=>console.warn('原账号副本保留待重试',error));
       workspaceScopeEpoch++;workspaceOverviewRequest++;workspaceVerifiedUser='';workspaceVerifiedCode='';workspaceReadTarget='';workspaceScopeInstalling=false;workspaceSwitching=false;workspaceSwitchQueued=false;workspaceLoading=false;
+      workspaceMembershipCheck={userId:'',epoch:-1,at:0};
       workspaces=[];workspaceInvites=[];archivedWorkspaces=[];workspaceStateCache.clear();collabEnabled=false;stopCollabPolling();stopCollabPresence();stopEditLockTimer();clearTimeout(collabSendTimer);clearTimeout(collabReconnectTimer);clearTimeout(workspaceCopyTimer);collabSendTimer=null;collabReconnectTimer=null;clearIdleCloudUpload();collabSending=false;collabPolling=false;collabConnecting=false;cloudBusy=false;cloudPublishingCollab=false;
       collabBaseline=null;collabAcknowledgedState=null;pendingCollabInstallState=null;pendingCollabInstallGuard=null;pendingRealtimeReview=null;realtimeHeldScopes={code:'',userId:'',entries:[]};undoHistoryBySheet={};paymentUndoStack.length=0;editLockOwned=false;editLockRecord=null;
       document.documentElement.classList.add('workspace-unverified');document.documentElement.classList.remove('workspace-switching');
@@ -2634,6 +2665,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       const epoch=workspaceScopeEpoch;setTimeout(()=>{if(epoch===workspaceScopeEpoch)loadWorkspaceOverview(true);},0);
     }
     async function initAuthGate(){
+      window.__ggzStartup?.mark('正在读取登录状态或刷新登录凭据');
       try{
         const client=getAuthClient();
         const {data,error}=await lockRequest(client.auth.getSession(),15000,'读取登录状态'); if(error) throw error;
@@ -4957,6 +4989,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       restoredSnapshotPendingUpload=false;cloudConflictPaused=false;pendingRealtimeReview=null;localStorage.removeItem('ggzRestoredPendingPublish_v1:'+code);collabNeedsSend=true;rememberRealtimePending(code,false);rememberRealtimePending(code,true);return true;
     }
     async function startCollab(autoStart=false){
+      window.__ggzStartup?.mark('正在核对本组实时同步');
       if(!workspaceScopeReady()){if(!workspaceSwitching&&authCurrentUser)return activateWorkspace(syncCode||activeWorkspaceId,true);return false;}
       if(typeof workspaceDataOwner==='function'&&!workspaceSwitching&&workspaceDataOwner()!==String(syncCode||'')){if(!autoStart)return activateWorkspace(syncCode,true);setCollabStatus('当前页面数据归属尚未校验，请先完成协作组切换；未上传当前页面','warn');return false;}
       if(collabConnecting)return false;
@@ -4990,7 +5023,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
         if(!collabBaseline&&!collabStatesEqual(row.out_state,initialState)&&!isProbablyBlankProject(localInitialState)){pauseRealtimeForSafety('本机有数据但缺少同步基线，双方内容保留；点“核对并恢复同步”可建立安全连接');if(!autoStart)return recoverRealtimeWithoutBaseline(code);return false;}
         // cloudDirty describes the full backup, not pending realtime edits.
         // A stale full backup must not block an otherwise normal realtime connection.
-        if(!collabStatesEqual(row.out_state,initialState)&&collabNeedsSend&&!isProbablyBlankProject(localInitialState)){
+        if((captured.revision!==localRevision&&collabBaseline?.sheets)||(!collabStatesEqual(row.out_state,initialState)&&collabNeedsSend&&!isProbablyBlankProject(localInitialState))){
           if(collabBaseline&&Array.isArray(collabBaseline.sheets)){
             collabEnabled=true;
             const prepared=await prepareRealtimeResponse(row,initialState,code,collabBaseline);
