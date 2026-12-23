@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html class="auth-pending">
+<html class="auth-pending workspace-unverified">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
@@ -352,6 +352,7 @@ html.auth-pending body,html.auth-locked body{overflow:hidden;}
     <button id="cloudDownloadBtn" class="btn-ghost">读取／下载云端</button>
     <button id="manualGroupSnapshotBtn" class="btn-ghost" type="button">保存快照</button>
     <button id="groupSnapshotInfoBtn" class="btn-ghost" type="button">快照说明</button>
+    <button id="exportUnverifiedWorkspaceBtn" class="btn-ghost" type="button">导出旧版保护副本</button>
     <button id="resolveRealtimeReviewBtn" class="btn-ghost" type="button" hidden>核对未同步修改</button>
     <span id="localStatus">本机已保存</span>
     <span id="cloudStatus">尚未选择协作组</span>
@@ -1490,6 +1491,9 @@ body.sheet-types-open{overflow:hidden;}
 .international-workflow-steps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;}
 .intl-bulk-weight-tools{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:10px;border:1px solid var(--line);border-radius:10px;background:#fff;margin-bottom:8px;}
 html.workspace-switching .app-sidebar,html.workspace-switching .app-main{pointer-events:none;opacity:.55;}
+html.workspace-unverified .app-sidebar,html.workspace-unverified .app-main>:not(#cloudHub){visibility:hidden!important;pointer-events:none!important;}
+html.workspace-unverified #cloudUploadBtn,html.workspace-unverified #cloudDownloadBtn,html.workspace-unverified #manualGroupSnapshotBtn{pointer-events:none;opacity:.4;}
+html.workspace-unverified body>div:not(.wrap):not(#authGate):not(#appConfirmOverlay){visibility:hidden!important;}
 .intl-bulk-weight-tools label{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:0;}
 .intl-bulk-weight-tools input[data-weight-bulk-value]{width:110px;min-width:0;box-sizing:border-box;}
 .intl-bulk-weight-tools button{min-height:40px;}
@@ -2261,6 +2265,32 @@ body.export-rendering .cart-count{ font-size:28px; }
     let workspaces=[],workspaceInvites=[],archivedWorkspaces=[],activeWorkspaceId=localStorage.getItem(WORKSPACE_STORAGE_KEY)||syncCode,workspaceLoading=false,archiveAccess=false;
     const workspaceStateCache=new Map();
     let workspaceSwitching=false,workspaceSwitchQueued=false,workspaceDataBinding=null;
+    let workspaceScopeEpoch=0,workspaceVerifiedUser='',workspaceVerifiedCode='',workspaceReadTarget='',workspaceScopeInstalling=false,workspaceOverviewRequest=0,workspaceCopyTimer=null;
+    function workspaceScopeReady(code=syncCode){
+      return !!authCurrentUser?.id&&workspaceVerifiedUser===authCurrentUser.id&&workspaceVerifiedCode===String(code)&&workspaceDataOwner()===String(code)&&workspaces.some(g=>g.id===String(code))&&(activeWorkspaceId===String(code)||workspaceScopeInstalling);
+    }
+    function workspaceRequestToken(code=syncCode){return {code:String(code),userId:authCurrentUser?.id||'',epoch:workspaceScopeEpoch};}
+    function workspaceRequestCurrent(token){return !!token&&token.epoch===workspaceScopeEpoch&&token.userId===(authCurrentUser?.id||'')&&token.code===String(syncCode);}
+    function workspaceScopeError(){const error=new Error('账号或协作组已变化，旧请求结果已丢弃');error.code='GGZ_SCOPE_CHANGED';return error;}
+    function queueWorkspaceLocalCopy(){
+      clearTimeout(workspaceCopyTimer);if(!workspaceScopeReady()||workspaceSwitching)return;
+      const token=workspaceRequestToken();workspaceCopyTimer=setTimeout(()=>{if(workspaceRequestCurrent(token)&&workspaceScopeReady())saveWorkspaceLocalCopy(token.code).catch(error=>setWorkspaceStatus('本组独立副本待重试；主缓存保留：'+error.message,'bad'));},100);
+    }
+    async function preserveUnverifiedWorkspace(){
+      captureActiveSheet();const payload=deepClone(localStatePayload()),owner=payload.workspaceBinding?.userId||'legacy-unknown';
+      const key='ggzUnverifiedWorkspace_v3:'+owner+':'+Date.now()+':'+Math.random().toString(36).slice(2);
+      const entry={ownerUserId:owner,originalBinding:deepClone(payload.workspaceBinding),createdAt:new Date().toISOString(),readOnlyRecovery:true,payload};
+      await workspaceCopyStore(key,entry,true);const check=await workspaceCopyStore(key);if(!collabStatesEqual(check,entry))throw new Error('旧页面保护副本校验失败，未替换数据');
+      const indexKey='ggzUnverifiedWorkspaceIndex_v3:'+owner,index=await workspaceCopyStore(indexKey)||[];if(!index.includes(key))await workspaceCopyStore(indexKey,[...index,key],true);
+      return key;
+    }
+    async function exportUnverifiedWorkspace(){
+      const userId=authCurrentUser?.id;if(!userId)return;
+      const keys=await workspaceCopyStore('ggzUnverifiedWorkspaceIndex_v3:'+userId)||[],entries=[];
+      for(const key of keys){const entry=await workspaceCopyStore(key);if(authCurrentUser?.id!==userId)return;if(entry?.ownerUserId===userId)entries.push(entry);}
+      if(!entries.length){await appAlert('此账号没有旧版保护副本。归属不明或其他账号的旧内容不会显示给当前账号。');return;}
+      downloadBackup({format:'ggz-unverified-recovery-v3',readOnlyRecovery:true,entries},'旧版保护副本-请勿整包覆盖其他组.json');
+    }
     let editorName=localStorage.getItem('ggzEditorName')||'', editLockSupported=false, editLockOwned=false, editLockRecord=null, editLockTimer=null;
     let collabEnabled=false, applyingCollab=false, collabBaseline=null, collabRevision=0, collabSendTimer=null, collabPollTimer=null, collabPresenceTimer=null, collabSending=false, collabPolling=false, collabNeedsSend=false, pendingCollabInstallState=null, dataSaverMode=false;
     const APP_SECTIONS=['goods','order','stats','payment','dispatch','logistics','international-bills','settings'];
@@ -2354,7 +2384,7 @@ body.export-rendering .cart-count{ font-size:28px; }
       syncCashLedgerAccess();
       const select=$('workspaceSelect'),group=currentWorkspace();
       select.innerHTML=workspaces.length?workspaces.map(item=>`<option value="${escapeAttr(item.id)}"${item.id===activeWorkspaceId?' selected':''}>${escapeHtml(item.name)}</option>`).join(''):'<option value="">还没有协作组</option>';
-      select.disabled=workspaceLoading||workspaceSwitching||workspaceSwitchQueued||!workspaces.length;
+      select.disabled=workspaceLoading||workspaceSwitching||workspaceSwitchQueued||workspaces.length<2;
       $('workspaceEmptyNotice').hidden=!!workspaces.length;
       $('inviteWorkspaceMemberBtn').disabled=!group;
       $('renameWorkspaceBtn').hidden=!group||group.role!=='owner';
@@ -2369,8 +2399,9 @@ body.export-rendering .cart-count{ font-size:28px; }
       $('showWorkspaceInvitesBtn').classList.toggle('btn-primary',workspaceInvites.length>0);
       $('workspaceInviteList').innerHTML=workspaceInvites.length?workspaceInvites.map(invite=>`<div class="workspace-list-row" data-workspace-invite="${escapeAttr(invite.id)}"><div><strong>${escapeHtml(invite.group_name)}</strong><br><small>${escapeHtml(invite.invited_by_name)} 邀请你加入</small></div><span class="workspace-row-actions"><button type="button" data-invite-action="decline">拒绝</button><button type="button" class="primary" data-invite-action="accept">接受</button></span></div>`).join(''):'<div class="workspace-list-empty">暂时没有新邀请</div>';
       $('syncCodeInput').value=syncCode;
-      $('cloudUploadBtn').disabled=!group||cloudBusy;
-      $('cloudDownloadBtn').disabled=!group||cloudBusy;
+      const verified=workspaceScopeReady();document.documentElement.classList.toggle('workspace-unverified',!verified||workspaceSwitching);
+      $('cloudUploadBtn').disabled=!group||cloudBusy||!verified||workspaceSwitching;
+      $('cloudDownloadBtn').disabled=!group||cloudBusy||!verified||workspaceSwitching;
       syncCollabUI();
     }
     async function disconnectCurrentWorkspace(){
@@ -2382,10 +2413,10 @@ body.export-rendering .cart-count{ font-size:28px; }
       return true;
     }
     function workspaceDataOwner(){return workspaceDataBinding?.userId===(authCurrentUser?.id||'')?String(workspaceDataBinding.code||''):'';}
-    function workspaceLocalKey(code){return 'ggzWorkspaceLocal_v2:'+String(authCurrentUser?.id||'')+':'+String(code);}
+    function workspaceLocalKey(code,userId=authCurrentUser?.id||''){return 'ggzWorkspaceLocal_v3:'+String(userId)+':'+String(code);}
     async function workspaceCopyStore(key,value,write=false){
       if(typeof indexedDB==='undefined'){
-        if(write){const prior=key.startsWith('ggzRealtimeBaselineDurable_v1:')?decodeHistoryStorage(localStorage.getItem(key),null):null;if(prior?.code===value?.code&&prior?.userId===value?.userId&&Number.isSafeInteger(prior?.revision)&&prior.revision>=value.revision)return prior;localStorage.setItem(key,encodeHistoryStorage(value));}
+        if(write){const prior=key.startsWith('ggzRealtimeBaselineDurable_v1:')?decodeHistoryStorage(localStorage.getItem(key),null):null;if(prior?.scopeVersion===value?.scopeVersion&&prior?.code===value?.code&&prior?.userId===value?.userId&&Number.isSafeInteger(prior?.revision)&&prior.revision>=value.revision)return prior;localStorage.setItem(key,encodeHistoryStorage(value));}
         return decodeHistoryStorage(localStorage.getItem(key),null);
       }
       const db=await new Promise((resolve,reject)=>{const request=indexedDB.open('ggzWorkspaceCopies_v1',1);request.onupgradeneeded=()=>{if(!request.result.objectStoreNames.contains('copies'))request.result.createObjectStore('copies');};request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error||new Error('独立备份库无法打开'));request.onblocked=()=>reject(new Error('独立备份库被旧页面占用，请关闭旧标签页后重试'));});
@@ -2396,36 +2427,24 @@ body.export-rendering .cart-count{ font-size:28px; }
           tx.oncomplete=()=>resolve(result);tx.onerror=()=>reject(tx.error||new Error('独立快照事务失败'));tx.onabort=()=>reject(tx.error||new Error('独立快照事务已中止'));
         });}finally{db.close();}
       }
-      try{return await new Promise((resolve,reject)=>{const tx=db.transaction('copies',write?'readwrite':'readonly'),store=tx.objectStore('copies');let result=null;const put=()=>{const request=store.put(value,key);request.onsuccess=()=>{result=value;};};if(write&&key.startsWith('ggzRealtimeBaselineDurable_v1:')){const request=store.get(key);request.onsuccess=()=>{const prior=request.result;if(prior?.code===value?.code&&prior?.userId===value?.userId&&Number.isSafeInteger(prior?.revision)&&prior.revision>=value.revision)result=prior;else put();};}else if(write)put();else{const request=store.get(key);request.onsuccess=()=>{result=request.result||null;};}tx.oncomplete=()=>resolve(result);tx.onerror=()=>reject(tx.error||new Error('独立备份库保存失败'));tx.onabort=()=>reject(tx.error||new Error('独立备份库操作中止'));});}finally{db.close();}
+      try{return await new Promise((resolve,reject)=>{const tx=db.transaction('copies',write?'readwrite':'readonly'),store=tx.objectStore('copies');let result=null;const put=()=>{const request=store.put(value,key);request.onsuccess=()=>{result=value;};};if(write&&key.startsWith('ggzRealtimeBaselineDurable_v1:')){const request=store.get(key);request.onsuccess=()=>{const prior=request.result;if(prior?.scopeVersion===value?.scopeVersion&&prior?.code===value?.code&&prior?.userId===value?.userId&&Number.isSafeInteger(prior?.revision)&&prior.revision>=value.revision)result=prior;else put();};}else if(write)put();else{const request=store.get(key);request.onsuccess=()=>{result=request.result||null;};}tx.oncomplete=()=>resolve(result);tx.onerror=()=>reject(tx.error||new Error('独立备份库保存失败'));tx.onabort=()=>reject(tx.error||new Error('独立备份库操作中止'));});}finally{db.close();}
     }
     async function saveWorkspaceLocalCopy(code){
-      const entry={code:String(code),userId:authCurrentUser?.id||'',payload:deepClone(localStatePayload()),baseline:collabBaseline?deepClone(collabBaseline):null,revision:collabRevision,dirty:cloudDirty,pending:collabNeedsSend,restored:restoredSnapshotPendingUpload,updatedAt:lastCloudUpdatedAt,undo:deepClone(undoHistoryBySheet)};
-      await workspaceCopyStore(workspaceLocalKey(code),entry,true);
-      const check=await workspaceCopyStore(workspaceLocalKey(code));if(!check||!collabStatesEqual(check,entry))throw new Error('原组本机副本校验失败，未切换');
-      workspaceStateCache.set(String(code),entry);return entry;
+      const userId=authCurrentUser?.id||'',key=workspaceLocalKey(code,userId);
+      if(!userId||workspaceDataOwner()!==String(code)||workspaceDataBinding?.scopeVersion!==3)throw new Error('本机副本未通过账号和组归属校验');
+      const entry={scopeVersion:3,code:String(code),userId,payload:deepClone(localStatePayload()),baseline:collabBaseline?deepClone(collabBaseline):null,revision:collabRevision,dirty:cloudDirty,pending:collabNeedsSend,restored:restoredSnapshotPendingUpload,updatedAt:lastCloudUpdatedAt,undo:deepClone(undoHistoryBySheet)};
+      await workspaceCopyStore(key,entry,true);
+      const check=await workspaceCopyStore(key);if(!check||!collabStatesEqual(check,entry))throw new Error('原组本机副本校验失败，未切换');
+      if(userId===(authCurrentUser?.id||''))workspaceStateCache.set(key,entry);return entry;
     }
     async function readWorkspaceLocalCopy(code){
       let entry=await workspaceCopyStore(workspaceLocalKey(code));
       if(!entry){const raw=localStorage.getItem(workspaceLocalKey(code));if(!raw)return null;entry=decodeHistoryStorage(raw,null);}
-      if(!entry||entry.code!==String(code)||entry.userId!==(authCurrentUser?.id||'')||entry.payload?.workspaceBinding?.code!==String(code)||entry.payload?.workspaceBinding?.userId!==(authCurrentUser?.id||'')||!Array.isArray(entry.payload?.sheets)||!entry.payload.sheets.length)throw new Error('目标组本机副本身份无法验证，未切换');return entry;
+      if(!entry)return null;
+      if(entry.scopeVersion!==3||entry.payload?.workspaceBinding?.scopeVersion!==3||entry.code!==String(code)||entry.userId!==(authCurrentUser?.id||'')||entry.payload?.workspaceBinding?.code!==String(code)||entry.payload?.workspaceBinding?.userId!==(authCurrentUser?.id||'')||!Array.isArray(entry.payload?.sheets)||!entry.payload.sheets.length)throw new Error('目标组本机副本身份无法验证，未切换');return entry;
     }
     async function confirmLegacyWorkspaceOwner(){
-      const userId=authCurrentUser?.id||'',revision=localRevision,oldBinding=workspaceDataBinding,oldCode=syncCode,oldActive=activeWorkspaceId,oldBase=collabBaseline,oldRevision=collabRevision,oldPending=collabNeedsSend;
-      workspaceSwitching=true;renderWorkspaceUI();
-      try{
-        const name=String(await appPrompt('旧版数据只需确认一次归属，不搬动表、不用云端覆盖。\n请填写当前页面这些表本来所属的完整组名：\n'+workspaces.map(g=>g.name).join('、'),'')||'').trim();
-        if(!name)return false;const matches=workspaces.filter(g=>g.name===name);if(matches.length!==1)throw new Error('组名不唯一或不匹配，未绑定任何组');
-        if(userId!==(authCurrentUser?.id||'')||revision!==localRevision)throw new Error('确认期间本机数据或账号变化，请重试');
-        captureActiveSheet();const group=matches[0];workspaceDataBinding={code:group.id,userId};syncCode=group.id;activeWorkspaceId=group.id;
-        if(group.id!==oldCode){collabBaseline=null;collabRevision=0;collabNeedsSend=true;}
-        await saveWorkspaceLocalCopy(group.id);
-        if(userId!==(authCurrentUser?.id||'')||revision!==localRevision)throw new Error('保存期间本机数据或账号变化，未完成归属确认');
-        if(persistLocalState()!=='full')throw new Error('归属标记未能完整保存，原页面保留，未开始切组');
-        localStorage.setItem(WORKSPACE_STORAGE_KEY,group.id);localStorage.setItem('ggzSyncCode',group.id);saveUndoHistory();
-        if(group.id!==oldCode){collabEnabled=false;stopCollabPolling();stopCollabPresence();clearTimeout(collabSendTimer);collabSendTimer=null;clearIdleCloudUpload();}
-        setWorkspaceStatus('已确认当前本机数据属于「'+group.name+'」，原内容未替换','ok');return true;
-      }catch(error){workspaceDataBinding=oldBinding;syncCode=oldCode;activeWorkspaceId=oldActive;collabBaseline=oldBase;collabRevision=oldRevision;collabNeedsSend=oldPending;setWorkspaceStatus('归属确认未完成：'+(error.message||error),'bad');return false;}
-      finally{workspaceSwitching=false;renderWorkspaceUI();}
+      setWorkspaceStatus('旧版页面不能凭组名重新归属；旧内容独立保留，不会复制进其他组','bad');return false;
     }
     async function activateWorkspace(groupId,autoConnect=false){
       const next=String(groupId||''),userId=authCurrentUser?.id||'';if(!next||!workspaces.some(g=>g.id===next))return false;
@@ -2436,77 +2455,82 @@ body.export-rendering .cart-count{ font-size:28px; }
         if(syncCode!==origin||userId!==(authCurrentUser?.id||'')||cloudBusy||cloudPublishingCollab)return false;
       }
       if(workspaceSwitching||cloudBusy||collabSending||collabPolling||collabConnecting||cloudPublishingCollab){setWorkspaceStatus('正在保存或接收数据，请完成后再切组；当前组未改变','warn');renderWorkspaceUI();return false;}
-      if(!workspaceDataOwner()&&!await confirmLegacyWorkspaceOwner())return false;
-      const owner=workspaceDataOwner();
-      if(next===syncCode&&owner===next){loadUndoHistory();if(autoConnect&&!collabEnabled)await startCollab(true);renderWorkspaceUI();return true;}
+      const owner=workspaceDataBinding?.scopeVersion===3&&workspaceDataOwner()===String(syncCode)&&workspaces.some(g=>g.id===workspaceDataOwner())?workspaceDataOwner():'';
+      if(next===syncCode&&owner===next&&workspaceScopeReady()){loadUndoHistory();if(autoConnect&&!collabEnabled)await startCollab(true);renderWorkspaceUI();return true;}
 captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,binding:deepClone(workspaceDataBinding),payload:deepClone(localStatePayload()),base:collabBaseline?deepClone(collabBaseline):null,revision:collabRevision,enabled:collabEnabled,pending:collabNeedsSend,dirty:cloudDirty,restored:restoredSnapshotPendingUpload,paused:cloudConflictPaused,updated:lastCloudUpdatedAt,held:deepClone(realtimeHeldScopes),heldStored:realtimeHeldStored,review:pendingRealtimeReview,undo:deepClone(undoHistoryBySheet),localRevision,reconnectBlocked:collabReconnectBlocked,reconnectAttempts:collabReconnectAttempts,lockOwned:editLockOwned,lockRecord:editLockRecord,lockSupported:editLockSupported,paymentUndo:deepClone(paymentUndoStack)};
-      workspaceSwitching=true;document.activeElement?.blur?.();document.documentElement.classList.add('workspace-switching');renderWorkspaceUI();setWorkspaceStatus('正在保存原组本机副本并读取目标组，请勿关闭页面…','warn');
+      const beforeVerified={user:workspaceVerifiedUser,code:workspaceVerifiedCode},epoch=++workspaceScopeEpoch;
+      workspaceSwitching=true;workspaceReadTarget=next;clearTimeout(workspaceCopyTimer);document.activeElement?.blur?.();document.documentElement.classList.add('workspace-switching');renderWorkspaceUI();setWorkspaceStatus('正在保存原组本机副本并读取目标组，请勿关闭页面…','warn');
       let installed=false;
       try{
-        if(owner){await saveWorkspaceLocalCopy(owner);if(collabBaseline)rememberRealtimeBaseline(owner);}
-        else throw new Error('原组归属未确认，未切换');
+        if(owner){if(!workspaceScopeReady(owner)){const previous=await readWorkspaceLocalCopy(owner);if(previous){collabBaseline=previous.baseline?deepClone(previous.baseline):null;collabRevision=Number(previous.revision)||0;collabNeedsSend=!!previous.pending;restoredSnapshotPendingUpload=!!previous.restored;}}if(!collabBaseline&&typeof restoreRealtimeBaselineDurably==='function')await restoreRealtimeBaselineDurably(owner);await saveWorkspaceLocalCopy(owner);if(collabBaseline)rememberRealtimeBaseline(owner);}
+        else await preserveUnverifiedWorkspace();
         collabEnabled=false;stopCollabPolling();stopCollabPresence();clearTimeout(collabSendTimer);collabSendTimer=null;clearTimeout(collabReconnectTimer);collabReconnectTimer=null;clearIdleCloudUpload();
         // Fetch is read-only and explicitly scoped to the target group. Never seed it with old UI data.
         const cached=await readWorkspaceLocalCopy(next);let remote=await readCollabPublication(getCloudClient(next),next),emptyTarget=false;
-        if(userId!==(authCurrentUser?.id||'')||before.code!==syncCode||before.localRevision!==localRevision)throw new Error('读取期间账号或本机数据变化，未切换');
+        if(epoch!==workspaceScopeEpoch||userId!==(authCurrentUser?.id||'')||before.code!==syncCode||before.localRevision!==localRevision)throw workspaceScopeError();
         if(!cached&&(!remote||(Array.isArray(remote.state?.sheets)&&!remote.state.sheets.length))){
           if(!await appConfirm('目标组目前没有可用的实时排单。\n只打开这个组的全新空白本机页？旧组内容已独立保存，不会复制进来，也不读取或覆盖旧云端备份。\n若这个组应当有旧数据，请取消，先核对账号和组名。','目标组暂无实时数据','确认打开空白本机页'))throw new Error('已取消打开空白组');
           remote={state:blankCollabProjectSnapshot(),revision:0};emptyTarget=true;
         }
         if(!remote?.state||!Array.isArray(remote.state.sheets)||!remote.state.sheets.length||!Number.isSafeInteger(Number(remote.revision)))throw new Error('目标组实时数据不可验证，未读取旧完整备份');
-        if(userId!==(authCurrentUser?.id||'')||before.localRevision!==localRevision)throw new Error('确认期间账号或本机数据变化，未切换');
+        if(!owner&&before.binding?.userId===userId&&before.binding?.code===next&&!collabStatesEqual(cloudPublicationState(before.payload),remote.state)){
+          if(!await appConfirm('此账号的旧版本机内容与本组云端不同，已保存独立保护副本。\n为避免把串入的旧表重新传回，本次不会自动合并或上传它。\n是否打开本组当前云端数据？旧版原内容仍保留，可用“导出旧版保护副本”下载。\n如果旧版本机还有未同步的重要修改，请先取消并导出核对。','旧版内容已保护','只打开本组云端'))throw new Error('已保留旧版原内容，未替换；请先导出保护副本核对');
+        }
+        if(epoch!==workspaceScopeEpoch||userId!==(authCurrentUser?.id||'')||before.localRevision!==localRevision)throw workspaceScopeError();
         const payload=cached?deepClone(cached.payload):deepClone(remote.state);
         recordLocalSnapshot('切换协作组前',true); // The original group already has a verified independent full copy.
-        syncCode=next;workspaceDataBinding={code:next,userId};collabBaseline=cached?.baseline?deepClone(cached.baseline):cached||emptyTarget?null:deepClone(remote.state);collabRevision=cached?.baseline?Number(cached.revision)||0:cached||emptyTarget?0:Number(remote.revision);collabReconnectBlocked='';collabReconnectAttempts=0;stopEditLockTimer();editLockOwned=false;editLockRecord=null;editLockSupported=false;
+        syncCode=next;workspaceDataBinding={code:next,userId,scopeVersion:3};workspaceVerifiedUser=userId;workspaceVerifiedCode=next;workspaceScopeInstalling=true;collabBaseline=cached?.baseline?deepClone(cached.baseline):cached||emptyTarget?null:deepClone(remote.state);collabRevision=cached?.baseline?Number(cached.revision)||0:cached||emptyTarget?0:Number(remote.revision);collabReconnectBlocked='';collabReconnectAttempts=0;stopEditLockTimer();editLockOwned=false;editLockRecord=null;editLockSupported=false;
         collabAcknowledgedState=null;pendingCollabInstallState=null;pendingCollabInstallGuard=null;pendingRealtimeReview=null;realtimeRejectedRetry={key:'',count:0};realtimeHeldScopes={code:'',userId:'',entries:[]};restoreRealtimeHeld(next);
-        collabNeedsSend=!!cached?.pending;cloudDirty=!!cached?.dirty;restoredSnapshotPendingUpload=!!cached?.restored||localStorage.getItem('ggzRestoredPendingPublish_v1:'+next)==='1';cloudConflictPaused=restoredSnapshotPendingUpload;lastCloudUpdatedAt=cached?.updatedAt||localStorage.getItem(CLOUD_VERSION_KEY_PREFIX+next)||'';
+        collabNeedsSend=!!cached?.pending;cloudDirty=!!cached?.dirty;restoredSnapshotPendingUpload=!!cached?.restored;cloudConflictPaused=restoredSnapshotPendingUpload;lastCloudUpdatedAt=cached?.updatedAt||localStorage.getItem(CLOUD_VERSION_KEY_PREFIX+next)||'';
         undoHistoryBySheet=cached?.undo?deepClone(cached.undo):{};paymentUndoStack.length=0;dispatchBatchShipDraft=null;logisticsCardDraft=null;clearTimeout(intlSplitCalcTimer);intlSplitPreviewRows=[];publicArrivalConfig=null;publicArrivalConfigCode='';publicArrivalPublishedKey='';clearTimeout(publicArrivalTimer);publicArrivalTimer=null;
         activeSheetId=payload.activeSheetId||payload.sheets[0].id;installed=true;
-        if(!installCollabState(payload,{skipHeldOverlay:true})||persistLocalState()==='failed')throw new Error('目标组本机数据安装或保存失败');
+        if(!installCollabState(payload,{skipHeldOverlay:true,resetTransient:true})||persistLocalState()==='failed')throw new Error('目标组本机数据安装或保存失败');
         // Known pending edits stay in this group's copy. A protected conflict does not import another group.
         if(autoConnect&&!restoredSnapshotPendingUpload&&collabBaseline){const connected=await startCollab(true);if(!connected&&!restoredSnapshotPendingUpload)throw new Error('目标组实时连接未完成');}
-        if(userId!==(authCurrentUser?.id||''))throw new Error('账号已变化');
+        if(epoch!==workspaceScopeEpoch||userId!==(authCurrentUser?.id||''))throw workspaceScopeError();
         activeWorkspaceId=next;localStorage.setItem(WORKSPACE_STORAGE_KEY,next);localStorage.setItem('ggzSyncCode',next);await saveWorkspaceLocalCopy(next);saveUndoHistory();
         $('syncCodeInput').value=next;setWorkspaceStatus('已进入「'+(currentWorkspace()?.name||'协作组')+'」，显示本组自己的数据','ok');setCloudStatus(collabEnabled?'本组实时已连接；完整备份状态独立保留':'已打开本组本机副本；实时尚未连接，未声称已上传',collabEnabled?'':'warn');return true;
       }catch(error){
+        if(epoch!==workspaceScopeEpoch||userId!==(authCurrentUser?.id||''))return false;
         collabEnabled=false;stopCollabPolling();stopCollabPresence();clearTimeout(collabSendTimer);collabSendTimer=null;
-        syncCode=before.code;activeWorkspaceId=before.active;workspaceDataBinding=before.binding;collabBaseline=before.base;collabRevision=before.revision;collabNeedsSend=before.pending;cloudDirty=before.dirty;restoredSnapshotPendingUpload=before.restored;cloudConflictPaused=before.paused;lastCloudUpdatedAt=before.updated;realtimeHeldScopes=before.held;realtimeHeldStored=before.heldStored;pendingRealtimeReview=before.review;undoHistoryBySheet=before.undo;collabAcknowledgedState=null;pendingCollabInstallState=null;pendingCollabInstallGuard=null;
+        syncCode=before.code;activeWorkspaceId=before.active;workspaceDataBinding=before.binding;workspaceVerifiedUser=beforeVerified.user;workspaceVerifiedCode=beforeVerified.code;collabBaseline=before.base;collabRevision=before.revision;collabNeedsSend=before.pending;cloudDirty=before.dirty;restoredSnapshotPendingUpload=before.restored;cloudConflictPaused=before.paused;lastCloudUpdatedAt=before.updated;realtimeHeldScopes=before.held;realtimeHeldStored=before.heldStored;pendingRealtimeReview=before.review;undoHistoryBySheet=before.undo;collabAcknowledgedState=null;pendingCollabInstallState=null;pendingCollabInstallGuard=null;
         if(installed){activeSheetId=before.payload.activeSheetId;if(!installCollabState(before.payload,{skipHeldOverlay:true}))setCloudStatus('原组数据仍在本机副本中，请勿清理缓存','warn');persistLocalState();}
         try{localStorage.setItem(WORKSPACE_STORAGE_KEY,before.active||'');localStorage.setItem('ggzSyncCode',before.code||'');}catch(_){}collabEnabled=before.enabled;collabReconnectBlocked=before.reconnectBlocked;collabReconnectAttempts=before.reconnectAttempts;editLockOwned=before.lockOwned;editLockRecord=before.lockRecord;editLockSupported=before.lockSupported;paymentUndoStack.splice(0,paymentUndoStack.length,...before.paymentUndo);
         if(collabEnabled){startCollabPolling();startCollabPresence();if(collabNeedsSend)scheduleCollabSync();}
         setWorkspaceStatus('未切换，已保留原页面：'+(error.message||error),'bad');setCloudStatus('切组未完成，已返回原页面；本机修改保留，未写入目标组','warn');return false;
-      }finally{workspaceSwitching=false;document.documentElement.classList.remove('workspace-switching');renderWorkspaceUI();if(collabEnabled&&collabNeedsSend)scheduleCollabSync();}
+      }finally{if(epoch===workspaceScopeEpoch){workspaceSwitching=false;workspaceScopeInstalling=false;workspaceReadTarget='';document.documentElement.classList.remove('workspace-switching');renderWorkspaceUI();if(workspaceScopeReady()&&collabEnabled&&collabNeedsSend)scheduleCollabSync();}}
     }
-    async function loadWorkspaceOverview(autoConnect=false){
+    async function loadWorkspaceOverview(autoConnect=false,requestedGroup=''){
       if(!authCurrentUser||workspaceLoading) return;
+      const request=++workspaceOverviewRequest,userId=authCurrentUser.id,epoch=workspaceScopeEpoch;
       workspaceLoading=true; setWorkspaceStatus('正在读取协作组…'); renderWorkspaceUI();
       try{
         const {data,error}=await getAuthClient().rpc('ggz_workspace_overview'); if(error) throw error;
+        if(request!==workspaceOverviewRequest||userId!==authCurrentUser?.id||epoch!==workspaceScopeEpoch)return;
         const overview=data&&typeof data==='object'?data:{};
         archiveAccess=overview.archive_access===true;
         archivedWorkspaces=archiveAccess&&Array.isArray(overview.archived_groups)?overview.archived_groups:[];
         workspaces=Array.isArray(overview.groups)?overview.groups:[]; workspaceInvites=Array.isArray(overview.invites)?overview.invites:[];
         if(overview.username){ editorName=String(overview.username); localStorage.setItem('ggzEditorName',editorName); $('editorNameInput').value=editorName; $('authAccountBadge').textContent=editorName; }
-        if(!workspaces.some(group=>group.id===activeWorkspaceId)) activeWorkspaceId=workspaces[0]?.id||'';
+        const target=workspaces.some(group=>group.id===requestedGroup)?requestedGroup:workspaces.some(group=>group.id===activeWorkspaceId)?activeWorkspaceId:workspaces[0]?.id||'';
+        if(!workspaces.some(group=>group.id===workspaceVerifiedCode)){workspaceVerifiedUser='';workspaceVerifiedCode='';collabEnabled=false;stopCollabPolling();stopCollabPresence();clearTimeout(collabSendTimer);collabSendTimer=null;}
         workspaceLoading=false; renderWorkspaceUI();
-        if(activeWorkspaceId) await activateWorkspace(activeWorkspaceId,autoConnect);
-        else{ syncCode=''; $('syncCodeInput').value=''; setWorkspaceStatus(workspaceInvites.length?'请先处理协作组邀请':'请新建协作组，或等待别人邀请你'); setCloudStatus('尚未加入协作组'); }
+        if(target) await activateWorkspace(target,autoConnect);
+        else{ activeWorkspaceId='';syncCode=''; $('syncCodeInput').value='';setWorkspaceStatus(workspaceInvites.length?'请先处理协作组邀请':'请新建协作组，或等待别人邀请你');setCloudStatus('尚未加入协作组；旧本机内容未显示也未上传');renderWorkspaceUI(); }
       }catch(error){
+        if(request!==workspaceOverviewRequest||userId!==authCurrentUser?.id||epoch!==workspaceScopeEpoch)return;
+        workspaceVerifiedUser='';workspaceVerifiedCode='';collabEnabled=false;stopCollabPolling();stopCollabPresence();
         workspaceLoading=false; workspaces=[]; workspaceInvites=[]; archivedWorkspaces=[]; activeWorkspaceId=''; syncCode=''; archiveAccess=false; renderWorkspaceUI(); setWorkspaceStatus(readableWorkspaceError(error),'bad');
       }
     }
     async function createWorkspace(){
       const name=normalizedAccountName(await appPrompt('给新的协作组取个名字，例如“夏剧排单组”','')||''); if(!name) return;
-      let legacy=null;
-      if(legacySyncCode){
-        const useLegacy=await appConfirm('检测到这台设备以前使用过同步码。新建协作组时一起带入原来的云端排单吗？','带入原有排单','带入并新建');
-        if(useLegacy) legacy=legacySyncCode;
-      }
+      const legacy=null; // New groups never inherit an old page or legacy cloud namespace.
       const button=$('createWorkspaceBtn'); button.disabled=true; setWorkspaceStatus('正在新建协作组…');
       try{
         const {data,error}=await getAuthClient().rpc('ggz_create_group',{p_name:name,p_legacy_sync_code:legacy,p_initial_state:blankCollabProjectSnapshot()}); if(error) throw error;
-        const row=Array.isArray(data)?data[0]:data; activeWorkspaceId=row?.group_id||''; legacySyncCode='';
-        await loadWorkspaceOverview(true);
+        const row=Array.isArray(data)?data[0]:data;legacySyncCode='';
+        await loadWorkspaceOverview(true,row?.group_id||'');
       }catch(error){ setWorkspaceStatus(readableWorkspaceError(error),'bad'); }
       finally{ button.disabled=false; }
     }
@@ -2539,12 +2563,14 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
     }
     async function showWorkspaceMembers(){
       const group=currentWorkspace(); if(!group) return;
+      const token=workspaceRequestToken();
       $('workspaceMembersPanel').hidden=false; $('workspaceInvitesPanel').hidden=true; $('workspaceMemberList').innerHTML='<div class="workspace-list-empty">正在读取成员…</div>';
       try{
         const {data,error}=await getAuthClient().rpc('ggz_group_member_list',{p_group_id:group.id}); if(error) throw error;
+        if(!workspaceRequestCurrent(token)||currentWorkspace()?.id!==group.id)return;
         const rows=Array.isArray(data)?data:[],canManage=group.role==='owner';
         $('workspaceMemberList').innerHTML=rows.length?rows.map(row=>`<div class="workspace-list-row" data-member-id="${escapeAttr(row.user_id)}"><strong>${escapeHtml(row.username)}${row.user_id===authCurrentUser?.id?'（我）':''}</strong><small>${row.role==='owner'?'组主':'成员'}</small>${canManage&&row.role!=='owner'?'<span class="workspace-row-actions"><button type="button" data-remove-member>移除</button></span>':''}</div>`).join(''):'<div class="workspace-list-empty">暂时没有成员</div>';
-      }catch(error){ $('workspaceMemberList').innerHTML=`<div class="workspace-list-empty">${escapeHtml(readableWorkspaceError(error))}</div>`; }
+      }catch(error){if(workspaceRequestCurrent(token))$('workspaceMemberList').innerHTML=`<div class="workspace-list-empty">${escapeHtml(readableWorkspaceError(error))}</div>`;}
     }
     async function deleteCurrentWorkspace(){
       const group=currentWorkspace();
@@ -2570,13 +2596,22 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       try{
         const {data,error}=await getAuthClient().rpc('ggz_restore_group',{p_group_code:code}); if(error) throw error;
         const row=Array.isArray(data)?data[0]:data;
-        activeWorkspaceId=row?.group_id||''; localStorage.setItem(WORKSPACE_STORAGE_KEY,activeWorkspaceId);
         $('archiveMaintenance').open=false;
-        await loadWorkspaceOverview(true);
+        await loadWorkspaceOverview(true,row?.group_id||'');
       }catch(error){ setWorkspaceStatus(readableWorkspaceError(error),'bad'); button.disabled=false; }
     }
     function applyAuthSession(session){
+      const nextId=session?.user?.id||'',sameAccount=nextId&&nextId===authCurrentUser?.id;
+      if(sameAccount){authCurrentUser=session.user;authReady=true;return;}
+      if(workspaceScopeReady())saveWorkspaceLocalCopy(syncCode).catch(error=>console.warn('原账号副本保留待重试',error));
+      workspaceScopeEpoch++;workspaceOverviewRequest++;workspaceVerifiedUser='';workspaceVerifiedCode='';workspaceReadTarget='';workspaceScopeInstalling=false;workspaceSwitching=false;workspaceSwitchQueued=false;workspaceLoading=false;
+      workspaces=[];workspaceInvites=[];archivedWorkspaces=[];workspaceStateCache.clear();collabEnabled=false;stopCollabPolling();stopCollabPresence();stopEditLockTimer();clearTimeout(collabSendTimer);clearTimeout(collabReconnectTimer);clearTimeout(workspaceCopyTimer);collabSendTimer=null;collabReconnectTimer=null;clearIdleCloudUpload();collabSending=false;collabPolling=false;collabConnecting=false;cloudBusy=false;cloudPublishingCollab=false;
+      collabBaseline=null;collabAcknowledgedState=null;pendingCollabInstallState=null;pendingCollabInstallGuard=null;pendingRealtimeReview=null;realtimeHeldScopes={code:'',userId:'',entries:[]};undoHistoryBySheet={};paymentUndoStack.length=0;editLockOwned=false;editLockRecord=null;
+      document.documentElement.classList.add('workspace-unverified');document.documentElement.classList.remove('workspace-switching');
+      $('appConfirmCancel')?.click();document.querySelectorAll('[role="dialog"]').forEach(node=>{const overlay=node.closest('[id$="Overlay"]');if(overlay){overlay.hidden=true;overlay.style.display='none';}});
+      $('workspaceMembersPanel').hidden=true;$('workspaceMemberList').textContent='';$('workspaceInvitesPanel').hidden=true;$('collabOnlinePeople').textContent='';$('collabRecentChanges').textContent='';
       authCurrentUser=session?.user||null; authReady=true;
+      renderWorkspaceUI();
       if(!authCurrentUser){
         document.documentElement.classList.remove('auth-pending'); document.documentElement.classList.add('auth-locked');
         $('authGate').hidden=false; $('authAccountBadge').textContent='尚未登录';
@@ -2585,7 +2620,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       const name=authAccountName(authCurrentUser)||'已登录用户';
       editorName=name; localStorage.setItem('ggzEditorName',name); $('editorNameInput').value=name; $('authAccountBadge').textContent=name;
       $('authGate').hidden=true; document.documentElement.classList.remove('auth-pending','auth-locked');
-      setTimeout(()=>loadWorkspaceOverview(true),0);
+      const epoch=workspaceScopeEpoch;setTimeout(()=>{if(epoch===workspaceScopeEpoch)loadWorkspaceOverview(true);},0);
     }
     async function initAuthGate(){
       try{
@@ -2797,9 +2832,11 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
     }
     function cacheWorkspaceState(code=syncCode,updatedAt=lastCloudUpdatedAt){
       if(!code) return;
-      try{ captureActiveSheet(); workspaceStateCache.set(String(code),{updatedAt:updatedAt||'',payload:deepClone(localStatePayload())}); }catch(_){}
+      if(!workspaceScopeReady(code))return;
+      try{ captureActiveSheet(); workspaceStateCache.set(workspaceLocalKey(code),{updatedAt:updatedAt||'',payload:deepClone(localStatePayload())}); }catch(_){}
     }
     function applyProjectPayload(d,code=syncCode,updatedAt=''){
+      if(!workspaceScopeReady(code)||String(code)!==String(syncCode))throw workspaceScopeError();
       if(!d||!Array.isArray(d.sheets)||!d.sheets.length) throw new Error('云端数据为空');
       collabAcknowledgedState=null;
       applyingCloud=true; sheets=d.sheets;
@@ -3042,7 +3079,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
     }
     async function restoreLocalSnapshotDialog(wholeGroup=false){
       try{await hydrateDurableSnapshots();}catch(error){console.warn('保留旧快照读取路径',error);}
-      const list=loadLocalSnapshots().filter(item=>item.workspaceCode===undefined||item.workspaceCode===String(syncCode||''));
+      const list=loadLocalSnapshots().filter(item=>item.workspaceCode===String(syncCode||'')&&item.payload?.workspaceBinding?.scopeVersion===3&&item.payload.workspaceBinding.code===String(syncCode||'')&&item.payload.workspaceBinding.userId===authCurrentUser?.id);
       if(!list.length){ await appAlert('这个浏览器里还没有可恢复的本机快照。以后每次保存会自动留下最近版本。','本机快照'); return; }
       if(wholeGroup){ await restoreWholeGroupSnapshotDialog(list); return; }
       const lines=list.slice(0,15).map((item,index)=>`${index+1}. ${new Date(item.createdAt).toLocaleString('zh-CN')} · ${item.reason||'自动保存'}\n   ${item.summary||snapshotSummary(item.payload)}`).join('\n\n');
@@ -3164,6 +3201,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       }
     }
     function saveState(options={}){
+      if(authReady&&!workspaceScopeReady()&&!workspaceScopeInstalling&&options.initializing!==true)return false;
       if(typeof localReadFailed!=='undefined'&&localReadFailed)return false;
       if(isLoadingSheet) return true;
       if(!applyingCloud&&!applyingCollab&&options.initializing!==true)cancelPendingCollabInstallForLocalEdit();
@@ -3188,6 +3226,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
         else setCloudStatus(syncCode?'云端完整备份未更新':'尚未加入协作组',syncCode?'warn':false);
       }
       if(typeof scheduleSheetCollectionBadges==='function')scheduleSheetCollectionBadges();
+      queueWorkspaceLocalCopy();
       return localSaved!=='failed';
     }
     const deepClone=value=>JSON.parse(JSON.stringify(value));
@@ -3853,10 +3892,10 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
     function rememberCloudDirty(code,dirty){ if(code) localStorage.setItem(CLOUD_DIRTY_KEY_PREFIX+code,dirty?'1':'0'); }
     function rememberRealtimePending(code,pending){
       if(typeof rememberRealtimeBaseline==='function')rememberRealtimeBaseline(code);
-      if(!code)return;try{const key='ggzPendingRealtimeEdits_v1:'+code,identityKey='ggzIdentityIntent_v1:'+code,alreadyPending=localStorage.getItem(key)==='1';if(pending){localStorage.setItem(key,'1');if(!alreadyPending)localStorage.setItem(identityKey,JSON.stringify({version:1,code,userId:typeof authCurrentUser==='undefined'?'':authCurrentUser?.id||''}));}else{localStorage.removeItem(key);localStorage.removeItem(identityKey);}}catch(error){console.warn('未同步修改标记无法持久保存，请导出备份',error);}
+      if(!code)return;try{const scope=(authCurrentUser?.id||'')+':'+code,key='ggzPendingRealtimeEdits_v3:'+scope,identityKey='ggzIdentityIntent_v3:'+scope,alreadyPending=localStorage.getItem(key)==='1';if(pending){localStorage.setItem(key,'1');if(!alreadyPending)localStorage.setItem(identityKey,JSON.stringify({version:3,code,userId:authCurrentUser?.id||''}));}else{localStorage.removeItem(key);localStorage.removeItem(identityKey);}}catch(error){console.warn('未同步修改标记无法持久保存，请导出备份',error);}
     }
     function realtimeIntentIdentityReady(code){
-      try{const marker=JSON.parse(localStorage.getItem('ggzIdentityIntent_v1:'+code)||'null');return !!marker&&marker.version===1&&marker.code===code&&marker.userId===(authCurrentUser?.id||'');}catch(_){return false;}
+      try{const marker=JSON.parse(localStorage.getItem('ggzIdentityIntent_v3:'+(authCurrentUser?.id||'')+':'+code)||'null');return !!marker&&marker.version===3&&marker.code===code&&marker.userId===(authCurrentUser?.id||'');}catch(_){return false;}
     }
     function rememberRealtimeBaseline(code){
       if(!code||code!==syncCode||!collabBaseline||!Array.isArray(collabBaseline.sheets))return false;
@@ -3864,13 +3903,14 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       if(last&&last.code===code&&last.userId===userId&&last.revision===collabRevision&&last.state===collabBaseline)return true;
       try{
         const key='ggzRealtimeBaseline_v1:'+code,raw=localStorage.getItem(key),previous=raw?.startsWith('GGZBASE2:')?JSON.parse(raw.slice(9)):raw?decodeHistoryStorage(raw,null):null;
-        if(previous?.code===code&&previous.userId===userId&&Number.isSafeInteger(previous.revision)&&previous.revision>collabRevision)throw new Error('已有更新的同步基线，未用旧版本替换');
-        localStorage.setItem(key,encodeRealtimeBaselineCache({code,userId,revision:collabRevision,state:collabBaseline}));
+        if(previous?.scopeVersion===3&&previous?.code===code&&previous.userId===userId&&Number.isSafeInteger(previous.revision)&&previous.revision>collabRevision)throw new Error('已有更新的同步基线，未用旧版本替换');
+        localStorage.setItem(key,encodeRealtimeBaselineCache({scopeVersion:3,code,userId,revision:collabRevision,state:collabBaseline}));
         rememberRealtimeBaseline.lastSaved={code,userId,revision:collabRevision,state:collabBaseline};
         return true;
       }catch(error){rememberRealtimeBaseline.lastSaved=null;if(typeof queueRealtimeBaselineBackup==='function')queueRealtimeBaselineBackup(code,{code,userId,revision:collabRevision,state:collabBaseline});console.warn('同步基线缓存未更新，原基线保留；正在尝试独立存储',error);return false;}
     }
     function queueRealtimeBaselineBackup(code,record){
+      record={...record,scopeVersion:3};
       if(typeof workspaceCopyStore!=='function'||!record?.state?.sheets||record.code!==code)return Promise.resolve(false);
       const key='ggzRealtimeBaselineDurable_v1:'+record.userId+':'+code,jobs=queueRealtimeBaselineBackup.jobs||(queueRealtimeBaselineBackup.jobs=new Map()),prior=jobs.get(key);
       if(prior&&prior.revision===record.revision&&prior.state===record.state)return prior.promise;
@@ -3885,7 +3925,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
     async function restoreRealtimeBaselineDurably(code){
       const userId=authCurrentUser?.id||'';if(code!==syncCode)return false;
       if(!collabBaseline)restoreRealtimeBaseline(code);
-      if(typeof workspaceCopyStore==='function')try{const saved=await workspaceCopyStore('ggzRealtimeBaselineDurable_v1:'+userId+':'+code);if(code!==syncCode||userId!==(authCurrentUser?.id||''))return false;if(saved&&saved.code===code&&saved.userId===userId&&Array.isArray(saved.state?.sheets)&&Number.isSafeInteger(saved.revision)&&saved.revision>=0&&(!collabBaseline||saved.revision>collabRevision)){collabBaseline=deepClone(saved.state);collabRevision=saved.revision;}}catch(error){console.warn('独立基线暂不可读，保留已有基线',error);}
+      if(typeof workspaceCopyStore==='function')try{const saved=await workspaceCopyStore('ggzRealtimeBaselineDurable_v1:'+userId+':'+code);if(code!==syncCode||userId!==(authCurrentUser?.id||''))return false;if(saved?.scopeVersion===3&&saved.code===code&&saved.userId===userId&&Array.isArray(saved.state?.sheets)&&Number.isSafeInteger(saved.revision)&&saved.revision>=0&&(!collabBaseline||saved.revision>collabRevision)){collabBaseline=deepClone(saved.state);collabRevision=saved.revision;}}catch(error){console.warn('独立基线暂不可读，保留已有基线',error);}
       return !!collabBaseline?.sheets;
     }
     async function checkpointRealtimeBaseline(code){
@@ -3897,7 +3937,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       if(!code||code!==syncCode)return false;
       try{
         const raw=localStorage.getItem('ggzRealtimeBaseline_v1:'+code),saved=decodeHistoryStorage(raw,null);
-        if(!saved||saved.code!==code||saved.userId!==(authCurrentUser?.id||'')||!Array.isArray(saved.state?.sheets)||!Number.isSafeInteger(saved.revision)||saved.revision<0)return false;
+        if(!saved||saved.scopeVersion!==3||saved.code!==code||saved.userId!==(authCurrentUser?.id||'')||!Array.isArray(saved.state?.sheets)||!Number.isSafeInteger(saved.revision)||saved.revision<0)return false;
         collabBaseline=typeof cloneWithMergeArchives==='function'?cloneWithMergeArchives(saved.state):deepClone(saved.state);collabRevision=saved.revision;if(typeof primeRealtimeBaselineCache==='function')primeRealtimeBaselineCache(raw,saved);return true;
       }catch(_){return false;}
     }
@@ -3916,7 +3956,25 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
     function getCloudClient(code){
       if(!window.supabase||!window.supabase.createClient) throw new Error('云同步组件尚未加载');
       cloudClient=getAuthClient();
-      return cloudClient;
+      const token=workspaceRequestToken(code),client=cloudClient;
+      const check=()=>{if(token.epoch!==workspaceScopeEpoch||token.userId!==(authCurrentUser?.id||'')||!token.userId||!workspaces.some(g=>g.id===token.code)||!(workspaceScopeReady(token.code)||(workspaceSwitching&&workspaceReadTarget===token.code)))throw workspaceScopeError();};
+      check();
+      const result=async request=>{check();const value=await request;check();return value;};
+      const query=(builder,scoped=false)=>new Proxy(builder,{get(target,key){
+        if(key==='then')return(resolve,reject)=>Promise.resolve().then(()=>{check();if(!scoped)throw new Error('云端查询缺少明确协作组条件，已拦截');return result(target);}).then(resolve,reject);
+        const value=target[key];if(typeof value!=='function')return value;
+        return(...args)=>{check();let nextScoped=scoped;
+          if(key==='eq'&&args[0]==='sync_code'){if(String(args[1])!==token.code)throw workspaceScopeError();nextScoped=true;}
+          if(['insert','upsert'].includes(String(key))){const rows=Array.isArray(args[0])?args[0]:[args[0]];if(rows.some(row=>String(row?.sync_code)!==token.code))throw workspaceScopeError();nextScoped=true;}
+          return query(value.apply(target,args),nextScoped);
+        };
+      }});
+      return new Proxy(client,{get(target,key){
+        if(key==='rpc')return(name,params={})=>{check();if(String(params.p_sync_code??params.p_group_id??'')!==token.code)throw workspaceScopeError();return result(target.rpc(name,params));};
+        if(key==='from')return table=>{check();return query(target.from(table));};
+        if(key==='storage')return {from(bucket){check();const files=target.storage.from(bucket),pathCheck=path=>{check();if(!String(path).startsWith(token.code+'/'))throw workspaceScopeError();};return {upload(path,...args){pathCheck(path);return result(files.upload(path,...args));},getPublicUrl(path,...args){pathCheck(path);return files.getPublicUrl(path,...args);}};}};
+        return target[key];
+      }});
     }
     function editLockExpired(lock){ return !lock?.expires_at||new Date(lock.expires_at).getTime()<=Date.now(); }
     function editLockRow(data){ return Array.isArray(data)?(data[0]||null):(data||null); }
@@ -4228,6 +4286,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       if(collabEnabled) setCollabStatus('已保留本机输入，等待同步','warn');
     }
     function installCollabState(state,options={}){
+      if(authReady&&!workspaceScopeReady()&&!workspaceScopeInstalling)return false;
       if(!state||!Array.isArray(state.sheets)||!state.sheets.length) return false;
       if(!options.skipHeldOverlay&&typeof realtimeHeldFor==='function'&&realtimeHeldFor().length)state=overlayRealtimeHeld(state,collabProjectSnapshot());
       if(isColumnListEditing()){
@@ -4236,7 +4295,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
         setCollabStatus('正在输入，云端刷新已延后','warn');
         return false;
       }
-      const preferredSheet=activeSheetId, commentText=$('commentInput')?.value||'';
+      const preferredSheet=activeSheetId, commentText=options.resetTransient?'':$('commentInput')?.value||'';
       const commentActive=document.activeElement===$('commentInput'), commentKeep=commentActive?captureViewportKeep():null;
       const paymentScroll=$('paymentSummary')?.querySelector('.payment-table-wrap'), shareScroll=$('sharePaymentSummary')?.querySelector('.payment-table-wrap');
       const viewPosition={pageX:window.scrollX,pageY:window.scrollY,paymentLeft:paymentScroll?.scrollLeft||0,paymentTop:paymentScroll?.scrollTop||0,shareLeft:shareScroll?.scrollLeft||0,shareTop:shareScroll?.scrollTop||0};
@@ -4262,7 +4321,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
           scrollColdPromotionPreviewIntoView();
         }else if(commentActive) keepCommentInputStable(commentKeep);
         else{ restoreView(); requestAnimationFrame(()=>{ restoreView(); requestAnimationFrame(restoreView); }); }
-        return true;
+        queueWorkspaceLocalCopy();return true;
       }finally{ applyingCollab=false; }
     }
     function collabResultRow(data){ return Array.isArray(data)?(data[0]||null):(data||null); }
@@ -4408,6 +4467,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       return /group_access_denied|not_group_member|permission denied|row-level security|jwt|session.*expired|invalid.*token/.test(raw);
     }
     function disableCollabForPermissionError(error){
+      workspaceVerifiedUser='';workspaceVerifiedCode='';workspaceScopeEpoch++;document.documentElement.classList.add('workspace-unverified');
       collabEnabled=false; collabNeedsSend=true; collabReconnectBlocked=syncCode;clearTimeout(collabReconnectTimer);collabReconnectTimer=null;clearTimeout(collabSendTimer); collabSendTimer=null; stopCollabPolling(); stopCollabPresence();
       if(syncCode) localStorage.setItem(COLLAB_ENABLED_KEY_PREFIX+syncCode,'0');
       syncCollabUI();
@@ -4421,9 +4481,10 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       return row;
     }
     async function stableRealtimeSnapshot(code){
+      const scopeToken=workspaceRequestToken(code);
       for(let attempt=0;attempt<3;attempt++){
         const revision=localRevision,local=collabProjectSnapshot(),uiCloud=await collabCloudProjectSnapshot(local);
-        if(String(syncCode)!==String(code)||cloudPublishingCollab)throw new Error('协作组或同步模式已变化');
+        if(!workspaceRequestCurrent(scopeToken)||!workspaceScopeReady(code)||cloudPublishingCollab)throw workspaceScopeError();
         if(revision===localRevision){
           let cloud=uiCloud;
           const acknowledged=collabAcknowledgedState;
@@ -4566,12 +4627,13 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       return {intent,pending,real,identityConflict:rebased.conflict,identityRoots:collections.roots,conflictScopes:collections.scopes};
     }
     async function prepareRealtimeResponse(row,sentState,code,baseState=sentState){
+      const scopeToken=workspaceRequestToken(code);
       if(!row?.out_state)throw new Error('协作云端没有返回状态');
       const after=await stableRealtimeSnapshot(code),version=Number(row.out_revision);
-      if(!collabEnabled||code!==syncCode||!Number.isFinite(version)||version<collabRevision)return null;
+      if(!workspaceRequestCurrent(scopeToken)||!workspaceScopeReady(code)||!collabEnabled||code!==syncCode||!Number.isFinite(version)||version<collabRevision)return null;
       const server=deepClone(row.out_state),classified=classifyRealtimeIntent(baseState,after.cloud,sentState,server),laterOps=classified.pending;
       const layoutConflict=classified.identityConflict||(realtimeLayoutConflict(sentState,server,laterOps)&&!collabStatesEqual(baseState?.sheets?.map(s=>s.id),server?.sheets?.map(s=>s.id)));
-      return {server,version,laterOps,uiCloud:after.uiCloud,revision:after.revision,base:deepClone(baseState),intent:classified.intent,real:classified.real,identityRoots:classified.identityRoots,conflictScopes:classified.conflictScopes,layoutConflict,display:classified.real.length||layoutConflict?null:preserveMatchingLocalImages(applyCollabOps(deepClone(server),laterOps),after.local,after.cloud)};
+      return {scopeToken,server,version,laterOps,uiCloud:after.uiCloud,revision:after.revision,base:deepClone(baseState),intent:classified.intent,real:classified.real,identityRoots:classified.identityRoots,conflictScopes:classified.conflictScopes,layoutConflict,display:classified.real.length||layoutConflict?null:preserveMatchingLocalImages(applyCollabOps(deepClone(server),laterOps),after.local,after.cloud)};
     }
     function queueRealtimeReview(prepared,code,message){
       pendingRealtimeReview={code,base:prepared.base,server:prepared.server,version:prepared.version,message,conflictPaths:prepared.real.map(op=>JSON.stringify(op.path))};
@@ -4691,6 +4753,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       finally{cloudBusy=false;if(collabEnabled&&collabNeedsSend)scheduleCollabSync();}
     }
     function acceptRealtimeResult(prepared,code){
+      if(!workspaceScopeReady(code)||prepared?.scopeToken&&!workspaceRequestCurrent(prepared.scopeToken))return false;
       if(!prepared)return false;
       if(prepared.real.length||prepared.layoutConflict){
         if(typeof holdRealtimeConflicts==='function'){try{return holdRealtimeConflicts(prepared,code);}catch(error){queueRealtimeReview(prepared,code,'局部隔离未完成：'+error.message);return false;}}
@@ -4732,12 +4795,13 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       }catch(error){if(requestCode===syncCode&&lockFeatureMissing(error))setCollabStatus('同步未完成：实时协作整包接口尚不可用，本机数据保留','bad');return false;}
     }
     async function flushCollabChanges(){
+      if(!workspaceScopeReady())return false;
       if(typeof workspaceSwitching!=='undefined'&&workspaceSwitching)return false;
       clearTimeout(collabSendTimer);collabSendTimer=null;
       if(cloudPublishingCollab)return false;
       if(!collabEnabled||applyingCollab)return true;
       if(collabSending||collabPolling){collabNeedsSend=true;return false;}
-      const code=syncCode;collabSending=true;
+      const code=syncCode,requestEpoch=workspaceScopeEpoch;collabSending=true;
       let syncError=null,sentState=null,localSentState=null,baseState=null;
       try{
         const captured=await stableRealtimeSnapshot(code);sentState=captured.cloud;localSentState=captured.local;
@@ -4764,26 +4828,27 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
         if(accepted&&code===syncCode&&typeof checkpointRealtimeBaseline==='function')await checkpointRealtimeBaseline(code);
         return accepted;
       }catch(error){
-        syncError=error;if(code!==syncCode||!collabEnabled)return false;
+        syncError=error;if(requestEpoch!==workspaceScopeEpoch||code!==syncCode||!collabEnabled)return false;
         if(error?.code==='COLLAB_IDENTITY_UNSAFE'||/GGZ_IDENTITY_GUARDS_REQUIRED/.test(String(error?.message||''))){pauseRealtimeForSafety('已拦截无法确认目标表身份的同步，请更新所有设备后核对；未覆盖云端');return false;}
         if(isCollabPermissionError(error)){disableCollabForPermissionError(error);return false;}
         if(sentState&&isStatementTimeout(error)&&await replaceCollabStateAfterTimeout(sentState,localSentState,code))return true;
         if(collabEnabled){collabNeedsSend=true;setCollabStatus('同步待重试：'+readableSyncError(error)+'；本机修改保留','warn');}return false;
       }finally{
-        collabSending=false;
+        if(requestEpoch!==workspaceScopeEpoch)return;collabSending=false;
         if(code===syncCode&&collabEnabled&&collabNeedsSend&&!collabSendTimer)collabSendTimer=setTimeout(flushCollabChanges,isStatementTimeout(syncError)?COLLAB_TIMEOUT_RETRY_DELAY_MS:(dataSaverMode?COLLAB_RETRY_DELAY_MS:COLLAB_RETRY_DELAY_FAST_MS));
       }
     }
     async function pollCollabState(){
+      if(!workspaceScopeReady())return;
       if(typeof workspaceSwitching!=='undefined'&&workspaceSwitching)return;
       if(cloudPublishingCollab||!collabEnabled||collabPolling||collabSending)return;
       if(typeof document!=='undefined'&&document.visibilityState==='hidden'&&!collabNeedsSend&&!collabSendTimer)return;
       if(collabNeedsSend||collabSendTimer){await flushCollabChanges();return;}
-      const code=syncCode,atRevision=localRevision;collabPolling=true;
-      const safe=()=>code===syncCode&&collabEnabled&&!cloudPublishingCollab&&!collabSending&&atRevision===localRevision&&!collabNeedsSend&&!collabSendTimer;
+      const code=syncCode,atRevision=localRevision,requestEpoch=workspaceScopeEpoch;collabPolling=true;
+      const safe=()=>requestEpoch===workspaceScopeEpoch&&workspaceScopeReady(code)&&code===syncCode&&collabEnabled&&!cloudPublishingCollab&&!collabSending&&atRevision===localRevision&&!collabNeedsSend&&!collabSendTimer;
       try{
         const client=getCloudClient(code),{data,error}=await lockRequest(client.from('ggz_collab_projects').select('revision,updated_by').eq('sync_code',code).maybeSingle(),20000,'实时协作检查');
-        if(error)throw error;if(!safe())return;
+        if(error)throw error;if(!safe())return;if(!data)throw new Error('GROUP_ACCESS_DENIED');
         if(data&&Number(data.revision)>collabRevision){
           const {data:latest,error:latestError}=await lockRequest(client.from('ggz_collab_projects').select('state,revision,updated_by').eq('sync_code',code).maybeSingle(),45000,'实时协作读取');
           if(latestError)throw latestError;if(!safe()||!latest?.state||Number(latest.revision)<=collabRevision)return;
@@ -4797,11 +4862,11 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
           if(typeof checkpointRealtimeBaseline==='function')await checkpointRealtimeBaseline(code);else if(typeof rememberRealtimeBaseline==='function')rememberRealtimeBaseline(code);
         }
       }catch(error){
-        if(code!==syncCode)return;
+        if(requestEpoch!==workspaceScopeEpoch||code!==syncCode)return;
         if(isCollabPermissionError(error)){disableCollabForPermissionError(error);return;}
         setCollabStatus('实时协作连接暂时中断，本机数据保留，正在重试','bad');
       }finally{
-        collabPolling=false;
+        if(requestEpoch!==workspaceScopeEpoch)return;collabPolling=false;
         if(code===syncCode&&collabEnabled&&collabNeedsSend&&!collabSending&&!collabSendTimer)scheduleCollabSync();
       }
     }
@@ -4881,31 +4946,33 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       restoredSnapshotPendingUpload=false;cloudConflictPaused=false;pendingRealtimeReview=null;localStorage.removeItem('ggzRestoredPendingPublish_v1:'+code);collabNeedsSend=true;rememberRealtimePending(code,false);rememberRealtimePending(code,true);return true;
     }
     async function startCollab(autoStart=false){
+      if(!workspaceScopeReady()){if(!workspaceSwitching&&authCurrentUser)return activateWorkspace(syncCode||activeWorkspaceId,true);return false;}
       if(typeof workspaceDataOwner==='function'&&!workspaceSwitching&&workspaceDataOwner()!==String(syncCode||'')){if(!autoStart)return activateWorkspace(syncCode,true);setCollabStatus('当前页面数据归属尚未校验，请先完成协作组切换；未上传当前页面','warn');return false;}
       if(collabConnecting)return false;
       if(autoStart&&collabReconnectBlocked===syncCode)return false;
       if(!autoStart){collabReconnectBlocked='';collabReconnectAttempts=0;}
       if(cloudPublishingCollab)return false;
       if(typeof restoreRealtimeHeld==='function'){try{restoreRealtimeHeld(String(syncCode||''));}catch(error){pauseRealtimeForSafety(error.message);return false;}}
-      if(restoredSnapshotPendingUpload||localStorage.getItem('ggzRestoredPendingPublish_v1:'+syncCode)==='1'){
+      if(restoredSnapshotPendingUpload){
         setCollabStatus('同步保护已暂停，点“核对并恢复同步”选择如何处理；本机修改保留','warn');
         if(!autoStart){if(typeof resumeScopedSyncFromPause==='function'){const resumed=await resumeScopedSyncFromPause();if(resumed===true)return startCollab(false);if(resumed===false)return false;}return recoverRealtimeWithoutBaseline(String(syncCode||''));}return false;
       }
       const code=normalizedSyncCode(); if(!code){ if(!autoStart) alert('请先加入或新建协作组'); return false; }
       if(!collabBaseline&&typeof restoreRealtimeBaseline==='function')restoreRealtimeBaseline(code);
-      if(localStorage.getItem('ggzPendingRealtimeEdits_v1:'+code)==='1'){
+      if(localStorage.getItem('ggzPendingRealtimeEdits_v3:'+(authCurrentUser?.id||'')+':'+code)==='1'){
         collabNeedsSend=true;
       }
       const name=String($('editorNameInput').value||'').trim(); if(!name){ if(!autoStart){ alert('请先填写编辑者名字'); $('editorNameInput').focus(); } return false; }
       syncCode=code; editorName=name; localStorage.setItem('ggzEditorName',editorName); $('startCollabBtn').disabled=true; setCollabStatus('正在连接实时协作…','warn');
-      const connectingUserId=typeof authCurrentUser==='undefined'?'':authCurrentUser?.id||'';collabConnecting=true;
+      const connectingEpoch=workspaceScopeEpoch,connectingUserId=typeof authCurrentUser==='undefined'?'':authCurrentUser?.id||'';collabConnecting=true;
       try{
         if(typeof restoreRealtimeBaselineDurably==='function')await restoreRealtimeBaselineDurably(code);
-        if(code!==syncCode||connectingUserId!==(typeof authCurrentUser==='undefined'?'':authCurrentUser?.id||''))return false;
+        if(connectingEpoch!==workspaceScopeEpoch||code!==syncCode||connectingUserId!==(typeof authCurrentUser==='undefined'?'':authCurrentUser?.id||''))return false;
         const captured=await stableRealtimeSnapshot(code),localInitialState=captured.local,initialState=captured.cloud,client=getCloudClient(code);
-        if(collabBaseline){collabNeedsSend=!collabStatesEqual(collabBaseline,initialState);if(collabNeedsSend&&localStorage.getItem('ggzPendingRealtimeEdits_v1:'+code)==='1'&&typeof realtimeIntentIdentityReady==='function'&&!realtimeIntentIdentityReady(code)){pauseRealtimeForSafety('旧版实际修改缺少身份依据，已保留本机；请备份后恢复逐项核对');return false;}if(typeof rememberRealtimePending==='function')rememberRealtimePending(code,collabNeedsSend);}
+        if(collabBaseline){collabNeedsSend=!collabStatesEqual(collabBaseline,initialState);if(collabNeedsSend&&localStorage.getItem('ggzPendingRealtimeEdits_v3:'+(authCurrentUser?.id||'')+':'+code)==='1'&&typeof realtimeIntentIdentityReady==='function'&&!realtimeIntentIdentityReady(code)){pauseRealtimeForSafety('本机修改身份依据尚未验证，已保留副本，未上传');return false;}if(typeof rememberRealtimePending==='function')rememberRealtimePending(code,collabNeedsSend);}
         const {data,error}=await lockRequest(client.rpc('ggz_open_collab',{p_sync_code:code,p_initial_state:initialState,p_author_name:editorName}),60000,'实时协作连接');
         if(error) throw error;
+        if(connectingEpoch!==workspaceScopeEpoch||connectingUserId!==authCurrentUser?.id)return false;
         const row=collabResultRow(data); if(!row?.out_state) throw new Error('协作状态为空');
         if(code!==syncCode)return false;
         if(collabBaseline&&Number(row.out_revision)<collabRevision)throw new Error('云端响应版本早于上次同步，已拒绝读取旧版本');
@@ -4932,13 +4999,13 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
         localStorage.setItem(COLLAB_ENABLED_KEY_PREFIX+code,'1');clearIdleCloudUpload();const checkpoint=typeof checkpointRealtimeBaseline==='function'?await checkpointRealtimeBaseline(code):true;if(code!==syncCode)return false;startCollabPolling();syncCollabUI();startCollabPresence();if(checkpoint){setCollabStatus(`实时协作已连接 · 版本 ${collabRevision}`,'ok');setCloudStatus('完整云端备份可手动上传');}return true;
       }catch(error){
         if(code!==syncCode)return false;
-        collabEnabled=false; syncCollabUI();
+        if(connectingEpoch!==workspaceScopeEpoch)return false;collabEnabled=false; syncCollabUI();
         if(isCollabPermissionError(error)){disableCollabForPermissionError(error);return false;}
         const reason=readableCollabError(error);
         if(lockFeatureMissing(error)&&!autoStart) alert('实时协作 SQL 尚未安装，请在 Supabase 执行最新的完整 supabase_setup.sql。');
         else if(!autoStart) alert('开启实时协作失败：'+reason);
         setCollabStatus('实时协作尚未连接：'+reason+'；网络恢复后自动重试','warn');scheduleCollabReconnect();return false;
-      }finally{collabConnecting=false;syncCollabUI();}
+      }finally{if(connectingEpoch===workspaceScopeEpoch){collabConnecting=false;syncCollabUI();}}
     }
     async function stopCollab(){
       if(!collabEnabled) return;
@@ -4993,14 +5060,17 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       return {state:deepClone(verified.state),revision:Number(verified.revision)||0};
     }
     async function uploadCloud(silent){
+      if(!workspaceScopeReady())return false;
+      const requestToken=workspaceRequestToken();
       if(typeof workspaceSwitching!=='undefined'&&workspaceSwitching)return false;
       if(typeof workspaceDataOwner==='function'&&workspaceDataOwner()!==String(syncCode||'')){setCloudStatus('当前页面归属未确认，请先完成协作组切换；未上传本机数据','warn');return false;}
       const code=normalizedSyncCode(); if(!code){ setCloudStatus('请先加入或新建协作组',true); return; } if(cloudBusy) return;
       if(code!==syncCode){ setCloudStatus('协作组已切换，请稍后重试','warn'); return; }
       const hadEditLockBeforeUpload=editLockOwned;
       if(!(await confirmEditLockForUpload(code))) return;
+      if(!workspaceRequestCurrent(requestToken))return false;
       const automatic=silent===true;
-      restoredSnapshotPendingUpload=restoredSnapshotPendingUpload||localStorage.getItem('ggzRestoredPendingPublish_v1:'+code)==='1';
+      // Restore protection is carried by this account/group's verified local copy, not a shared legacy flag.
       if(!automatic&&(collabSending||collabPolling)){setCloudStatus('实时协作正在同步，请稍后再上传','warn');return;}
       if(restoredSnapshotPendingUpload){
         if(automatic){ pauseForCloudConflict(); return; }
@@ -5010,7 +5080,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       clearIdleCloudUpload();
       cloudBusy=true;cloudPublishingCollab=!automatic;let backupWritten=false;setCloudStatus(automatic?'正在保存完整备份…':'正在核对备份与实时协作…');
       try{
-        const client=getCloudClient(code);
+        if(!workspaceRequestCurrent(requestToken))return false;const client=getCloudClient(code);
         const knownVersion=lastCloudUpdatedAt||localStorage.getItem(CLOUD_VERSION_KEY_PREFIX+code)||'';
         async function fetchRemoteVersion(){
           const {data,error}=await client.from('ggz_sync_data').select('updated_at').eq('sync_code',code).maybeSingle();
@@ -5098,6 +5168,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
         if(localRevision===uploadRevision){ cloudDirty=false; rememberCloudDirty(code,false); setCloudStatus((automatic?'完整备份已保存（不代表实时协作已发布）':'完整备份和实时协作均已核验')+' '+new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})); if(automatic&&editLockOwned&&!hadEditLockBeforeUpload) setTimeout(()=>releaseEditLock(false,true),0); }
         else{ cloudDirty=true; rememberCloudDirty(code,true); setCloudStatus('本机有新修改 · 云端未同步','warn'); }
       }catch(err){
+        if(!workspaceRequestCurrent(requestToken))return false;
         cloudDirty=true; rememberCloudDirty(code,true);
         if(automatic) setCloudStatus('自动上传失败，稍后会再尝试','warn');
         else{
@@ -5110,7 +5181,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
           setCloudStatus('上传/发布未全部完成：'+(err.message||err)+'；本机数据保留，请勿清缓存','warn');
         }
       }
-      finally{cloudBusy=false;cloudPublishingCollab=false;if(collabEnabled&&collabNeedsSend)scheduleCollabSync();}
+      finally{if(workspaceRequestCurrent(requestToken)){cloudBusy=false;cloudPublishingCollab=false;if(collabEnabled&&collabNeedsSend)scheduleCollabSync();}}
     }
     function cloudReadDifferenceSummary(local,remote){
       const a=new Map((local.sheets||[]).map(s=>[String(s.id),s])),b=new Map((remote.sheets||[]).map(s=>[String(s.id),s])),onlyLocal=[],onlyCloud=[],changed=[];
@@ -5120,10 +5191,12 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       return [list('仅本机有',onlyLocal),list('仅云端有',onlyCloud),list('内容不同',changed)].filter(Boolean).join('\n')||'排单内容一致；其他项目设置仍以所选来源为准。';
     }
     async function manualReadOrDownloadCloud(options={}){
+      if(!workspaceScopeReady()||workspaceSwitching)return false;
+      const requestToken=workspaceRequestToken();
       const code=normalizedSyncCode();if(!code){await appAlert('请先选择协作组。');return;}
       if(cloudBusy||cloudPublishingCollab||collabSending||collabPolling){await appAlert('正在同步，请等顶部同步结束后再读取。');return;}
       const answer=await appPrompt('请选择操作序号：\n1. 手动读取云端最新版（与实时同步为同一份数据）\n2. 下载云端最新版 JSON（与实时同步为同一份数据，不改当前页面）\n\n读取会替换本机整个协作组；下载只保存文件。历史备份请走独立的快照／恢复入口，不作为日常读取来源。','1','手动读取／下载云端','继续');
-      if(answer===null)return;const choice=Number(answer);if(!Number.isInteger(choice)||choice<1||choice>2){await appAlert('请输入 1 或 2。');return;}
+      if(answer===null||!workspaceRequestCurrent(requestToken))return;const choice=Number(answer);if(!Number.isInteger(choice)||choice<1||choice>2){await appAlert('请输入 1 或 2。');return;}
       if(code!==syncCode||cloudBusy||collabSending||collabPolling){await appAlert('协作组或同步状态已变化，请重试。');return;}
       const downloadOnly=choice===2,wasEnabled=collabEnabled||options?.resumeRealtime===true;
       cloudBusy=true;cloudPublishingCollab=true;clearTimeout(collabSendTimer);collabSendTimer=null;
@@ -5152,17 +5225,21 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
 
         recordLocalSnapshot('手动读取云端后',true);syncCollabUI();renderWorkspaceUI();setCloudStatus(`已读取 ${label} · ${payload.sheets.length} 张表`,'');applying=false;
       }catch(error){
+        if(!workspaceRequestCurrent(requestToken))return false;
         if(applying&&before){try{applyProjectPayload(before,code);persistLocalState();}catch(_){}collabEnabled=false;stopCollabPolling();stopCollabPresence();restoredSnapshotPendingUpload=true;try{localStorage.setItem('ggzRestoredPendingPublish_v1:'+code,'1');localStorage.setItem(COLLAB_ENABLED_KEY_PREFIX+code,'0');}catch(_){}cloudConflictPaused=true;clearIdleCloudUpload();syncCollabUI();}
         await appAlert('手动读取／下载未完成：'+(error.message||error)+'。请保留已下载的本机备份。');
-      }finally{cloudBusy=false;cloudPublishingCollab=false;renderWorkspaceUI();if(collabEnabled&&collabNeedsSend)scheduleCollabSync();}
+      }finally{if(workspaceRequestCurrent(requestToken)){cloudBusy=false;cloudPublishingCollab=false;renderWorkspaceUI();if(collabEnabled&&collabNeedsSend)scheduleCollabSync();}}
     }
     async function showLocalSnapshotInfo(){
-      const list=loadLocalSnapshots().filter(item=>item.workspaceCode===String(syncCode||'')),last=list[0];
+      const list=loadLocalSnapshots().filter(item=>item.workspaceCode===String(syncCode||'')&&item.payload?.workspaceBinding?.scopeVersion===3&&item.payload.workspaceBinding.code===String(syncCode||'')&&item.payload.workspaceBinding.userId===authCurrentUser?.id),last=list[0];
       await appAlert('快照保存在当前设备、当前浏览器里，不会随实时同步自动传给其他电脑。\n\n有数据变化并触发保存时，自动快照两次之间至少间隔 30 秒，不是固定每 30 秒定时备份；上传、恢复、删除等部分操作会额外保存。\n最多保留最近 20 份，空间不足时可能更少；不保证包含图片。版本日志不等于可恢复快照。\n\n现在可点“保存快照”主动保存，重要节点再导出 JSON 文件。恢复入口可选择只恢复当前表或整个协作组。\n\n当前协作组本机可见 '+list.length+' 份'+(last?'；最近：'+new Date(last.createdAt).toLocaleString('zh-CN')+' · '+last.reason:'')+'。','快照保存说明');
     }
     async function downloadCloud(silent,force=false){
+      if(!workspaceScopeReady()||workspaceSwitching)return false;
+      const requestToken=workspaceRequestToken();
       const code=normalizedSyncCode(); if(!code){ setCloudStatus('请先加入或新建协作组',true); return false; } if(cloudBusy) return false;
       if(cloudDirty&&!await appConfirm('本机有尚未上传的内容。读取云端会覆盖本机当前数据，确定继续吗？','读取云端','继续读取')) return false;
+      if(!workspaceRequestCurrent(requestToken))return false;
       clearIdleCloudUpload();
       cloudBusy=true; if(!silent) setCloudStatus('正在读取…');
       try{
@@ -5176,10 +5253,11 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
         recordLocalSnapshot('读取云端前',true);
         applyProjectPayload(d,code,data.updated_at);
         setCloudStatus('云端已读取 '+new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})); return true;
-      }catch(err){ setCloudStatus('读取失败：'+(err.message||err),true); return false; }
-      finally{ applyingCloud=false; cloudBusy=false; }
+      }catch(err){if(workspaceRequestCurrent(requestToken))setCloudStatus('读取失败：'+(err.message||err),true);return false;}
+      finally{if(workspaceRequestCurrent(requestToken)){applyingCloud=false;cloudBusy=false;}}
     }
     async function autoReadLatestCloudOnOpen(code,force=false){
+      return false; // Switching/refresh reads the live project explicitly, never an older full backup.
       if(restoredSnapshotPendingUpload||localStorage.getItem('ggzRestoredPendingPublish_v1:'+code)==='1'){setCloudStatus('本机恢复数据待发布，已暂停自动读取，避免旧云端覆盖','warn');return false;}
       if(!code||code!==syncCode||cloudBusy) return false;
       try{
@@ -5188,7 +5266,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
         if(error) throw error;
         const remote=data?.updated_at||'', known=lastCloudUpdatedAt||localStorage.getItem(CLOUD_VERSION_KEY_PREFIX+code)||'';
         if(!remote){ setCloudStatus('云端还没有完整备份，请先上传云端','warn'); return true; }
-        const cached=workspaceStateCache.get(code);
+        const cached=workspaceStateCache.get(workspaceLocalKey(code));
         if(force&&cached?.payload&&cached.updatedAt&&new Date(remote)<=new Date(cached.updatedAt)){
           setCloudStatus('已从本机缓存切换协作组，云端无新更新');
           applyProjectPayload(deepClone(cached.payload),code,cached.updatedAt);
@@ -9480,7 +9558,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
     $('workspaceSelect').addEventListener('change',async event=>{
       const previous=activeWorkspaceId,next=String(event.target.value||'');
       if(!next||next===previous) return;
-      if(!(await activateWorkspace(next,true))){ activeWorkspaceId=previous; renderWorkspaceUI(); }
+      await activateWorkspace(next,true);renderWorkspaceUI();
     });
     $('createWorkspaceBtn').addEventListener('click',createWorkspace);
     $('renameWorkspaceBtn').addEventListener('click',renameWorkspace);
@@ -9559,6 +9637,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       }catch(error){ button.disabled=false; alert('退出失败：'+readableAuthError(error)); }
     });
     $('startCollabBtn').addEventListener('click',()=>startCollab(false));
+    $('exportUnverifiedWorkspaceBtn').addEventListener('click',()=>exportUnverifiedWorkspace().catch(error=>appAlert('保护副本未能导出：'+error.message)));
     $('stopCollabBtn').addEventListener('click',stopCollab);
     $('dataSaverBtn').addEventListener('click',()=>{
       dataSaverMode=!dataSaverMode;
