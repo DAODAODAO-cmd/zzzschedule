@@ -259,7 +259,7 @@ html.auth-pending body,html.auth-locked body{overflow:hidden;}
 </style>
 <style id="startup-safety-style">#ggzStartup{position:fixed;inset:0;z-index:20000;display:grid;place-items:center;background:#f9f6fa;color:#3a2b40;font:15px/1.7 system-ui,sans-serif}#ggzStartup[hidden]{display:none!important}#ggzStartup>div{max-width:480px;margin:22px;padding:28px;border:1px solid #e6dce9;border-radius:18px;background:white}#ggzStartup button{padding:9px 16px;margin:8px 8px 0 0;border:1px solid #dccadd;border-radius:8px;background:#fff;cursor:pointer}html.boot-loading #appConfirmOverlay{z-index:30000!important}</style>
 <script id="ggz-startup-monitor">(()=>{const start=performance.now(),marks=[];let active=true,timer;const text=s=>{const n=document.getElementById('ggzStartupText');if(n)n.textContent=s;};const mark=s=>{if(marks.length<128)marks.push({stage:s,ms:Math.round(performance.now()-start)});text(s);};window.__ggzStartup={marks,mark,download(){const a=document.createElement('a'),url=URL.createObjectURL(new Blob([JSON.stringify({format:'ggz-startup-timings-v5',active,marks},null,2)],{type:'application/json'}));a.href=url;a.download='启动耗时-不含业务数据.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);},finish(){if(!active)return;mark('页面已就绪');active=false;clearTimeout(timer);document.documentElement.classList.remove('boot-loading');const n=document.getElementById('ggzStartup');if(n)n.hidden=true;},fail(s){if(!active)return;mark('启动尚未完成');text(s+'。本机数据未清除；不要导入旧备份或强制上传。');const n=document.getElementById('ggzStartupActions');if(n)n.hidden=false;},get active(){return active;}};window.addEventListener('error',e=>{if(active&&e.message)window.__ggzStartup.fail('启动未完成：'+e.message);});window.addEventListener('unhandledrejection',e=>{if(active)window.__ggzStartup.fail('启动请求未完成：'+String(e.reason?.message||e.reason||'请检查网络'));});timer=setTimeout(()=>{if(active)window.__ggzStartup.fail('连接耗时较长，请查看当前阶段或导出启动耗时');},20000);})();</script></head>
-<body data-version="v6-native-startup"><div id="ggzStartup" role="status" aria-live="polite"><div><h2>谷子调排簿</h2><p id="ggzStartupText">正在启动，业务数据将在组权限校验后显示…</p><div id="ggzStartupActions" hidden><button type="button" onclick="location.reload()">重试加载</button><button type="button" onclick="window.__ggzStartup.download()">导出启动耗时</button><button type="button" onclick="document.getElementById('ggzStartup').hidden=true">查看登录／连接状态</button></div><small>无需清缓存，不会读取旧备份覆盖当前数据。</small></div></div><noscript>请启用 JavaScript 后打开；本机数据不会在此被清除。</noscript>
+<body data-version="v7-native-startup"><div id="ggzStartup" role="status" aria-live="polite"><div><h2>谷子调排簿</h2><p id="ggzStartupText">正在启动，业务数据将在组权限校验后显示…</p><div id="ggzStartupActions" hidden><button type="button" onclick="location.reload()">重试加载</button><button type="button" onclick="window.__ggzStartup.download()">导出启动耗时</button><button type="button" onclick="document.getElementById('ggzStartup').hidden=true">查看登录／连接状态</button></div><small>无需清缓存，不会读取旧备份覆盖当前数据。</small></div></div><noscript>请启用 JavaScript 后打开；本机数据不会在此被清除。</noscript>
 <div id="dc-root">
 
 <div id="authGate" class="auth-gate" role="dialog" aria-modal="true" aria-labelledby="authTitle">
@@ -2307,7 +2307,7 @@ body.export-rendering .cart-count{ font-size:28px; }
     function workspaceScopeError(){const error=new Error('账号或协作组已变化，旧请求结果已丢弃');error.code='GGZ_SCOPE_CHANGED';return error;}
     function queueWorkspaceLocalCopy(){
       clearTimeout(workspaceCopyTimer);if(!workspaceScopeReady()||workspaceSwitching)return;
-      const token=workspaceRequestToken();workspaceCopyTimer=setTimeout(()=>{if(workspaceRequestCurrent(token)&&workspaceScopeReady())saveWorkspaceLocalCopy(token.code).catch(error=>setWorkspaceStatus('本组独立副本待重试；主缓存保留：'+error.message,'bad'));},100);
+      const token=workspaceRequestToken();workspaceCopyTimer=setTimeout(()=>{if(workspaceRequestCurrent(token)&&workspaceScopeReady())saveWorkspaceLocalCopy(token.code).catch(error=>setWorkspaceStatus('本组独立副本待重试；主缓存保留：'+error.message,'bad'));},1200);
     }
     async function preserveUnverifiedWorkspace(){
       captureActiveSheet();const payload=deepClone(localStatePayload()),owner=payload.workspaceBinding?.userId||'legacy-unknown';
@@ -2467,7 +2467,7 @@ body.export-rendering .cart-count{ font-size:28px; }
       if(!userId||workspaceDataOwner()!==String(code)||workspaceDataBinding?.scopeVersion!==3)throw new Error('本机副本未通过账号和组归属校验');
       const entry={scopeVersion:3,code:String(code),userId,payload:deepClone(localStatePayload()),baseline:collabBaseline?deepClone(collabBaseline):null,revision:collabRevision,dirty:cloudDirty,pending:collabNeedsSend,restored:restoredSnapshotPendingUpload,updatedAt:lastCloudUpdatedAt,undo:deepClone(undoHistoryBySheet)};
       await workspaceCopyStore(key,entry,true);
-      const check=await workspaceCopyStore(key);if(!check||!collabStatesEqual(check,entry))throw new Error('原组本机副本校验失败，未切换');
+      const check=await workspaceCopyStore(key);if(!check||JSON.stringify(check)!==JSON.stringify(entry))throw new Error('原组本机副本校验失败，未切换');
       if(userId===(authCurrentUser?.id||''))workspaceStateCache.set(key,entry);return entry;
     }
     async function readWorkspaceLocalCopy(code){
@@ -2517,7 +2517,8 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
         }
         if(epoch!==workspaceScopeEpoch||userId!==(authCurrentUser?.id||'')||before.localRevision!==localRevision)throw workspaceScopeError();
         const payload=cached?deepClone(cached.payload):deepClone(remote.state);
-        recordLocalSnapshot('切换协作组前',true); // The original group already has a verified independent full copy.
+        // The original full payload was durably copied and read back above.
+        // Do not synchronously duplicate it into the entire snapshot history here.
         syncCode=next;workspaceDataBinding={code:next,userId,scopeVersion:3};workspaceVerifiedUser=userId;workspaceVerifiedCode=next;workspaceScopeInstalling=true;collabBaseline=cached?.baseline?deepClone(cached.baseline):cached||emptyTarget?null:deepClone(remote.state);collabRevision=cached?.baseline?Number(cached.revision)||0:cached||emptyTarget?0:Number(remote.revision);collabReconnectBlocked='';collabReconnectAttempts=0;stopEditLockTimer();editLockOwned=false;editLockRecord=null;editLockSupported=false;
         collabAcknowledgedState=null;pendingCollabInstallState=null;pendingCollabInstallGuard=null;pendingRealtimeReview=null;realtimeRejectedRetry={key:'',count:0};realtimeHeldScopes={code:'',userId:'',entries:[]};restoreRealtimeHeld(next);
         collabNeedsSend=!!cached?.pending;cloudDirty=!!cached?.dirty;restoredSnapshotPendingUpload=!!cached?.restored;cloudConflictPaused=restoredSnapshotPendingUpload;lastCloudUpdatedAt=cached?.updatedAt||localStorage.getItem(CLOUD_VERSION_KEY_PREFIX+next)||'';
@@ -2650,7 +2651,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       workspaces=[];workspaceInvites=[];archivedWorkspaces=[];workspaceStateCache.clear();collabEnabled=false;stopCollabPolling();stopCollabPresence();stopEditLockTimer();clearTimeout(collabSendTimer);clearTimeout(collabReconnectTimer);clearTimeout(workspaceCopyTimer);collabSendTimer=null;collabReconnectTimer=null;clearIdleCloudUpload();collabSending=false;collabPolling=false;collabConnecting=false;cloudBusy=false;cloudPublishingCollab=false;
       collabBaseline=null;collabAcknowledgedState=null;pendingCollabInstallState=null;pendingCollabInstallGuard=null;pendingRealtimeReview=null;realtimeHeldScopes={code:'',userId:'',entries:[]};undoHistoryBySheet={};paymentUndoStack.length=0;editLockOwned=false;editLockRecord=null;
       document.documentElement.classList.add('workspace-unverified');document.documentElement.classList.remove('workspace-switching');
-      $('appConfirmCancel')?.click();document.querySelectorAll('[role="dialog"]').forEach(node=>{const overlay=node.closest('[id$="Overlay"]');if(overlay){overlay.hidden=true;overlay.style.display='none';}});
+      $('appConfirmCancel')?.click();document.querySelectorAll('[role="dialog"]').forEach(node=>{const overlay=node.closest('[id$="Overlay"]');if(overlay){overlay.hidden=true;overlay.style.removeProperty('display');overlay.classList.remove('is-open');}});
       $('workspaceMembersPanel').hidden=true;$('workspaceMemberList').textContent='';$('workspaceInvitesPanel').hidden=true;$('collabOnlinePeople').textContent='';$('collabRecentChanges').textContent='';
       authCurrentUser=session?.user||null; authReady=true;
       renderWorkspaceUI();
@@ -3012,7 +3013,9 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
     }
     function saveLocalSnapshots(list){
       saveLocalSnapshots.lastError='';
-      if(typeof durableSnapshotReady!=='undefined'&&durableSnapshotReady&&typeof indexedDB!=='undefined'){queueDurableSnapshots(list);return false;}
+      // Prefer transactional storage from the first snapshot. A failed transaction
+      // still uses the verified legacy fallback in queueDurableSnapshots.
+      if(typeof indexedDB!=='undefined'){queueDurableSnapshots(list);return false;}
       let next=Array.isArray(list)?list.slice(0,20):[];
       let rawSize=0;next=next.filter((item,index)=>{const size=JSON.stringify(item).length;rawSize+=size;return index===0||rawSize<=3000000;});
       while(next.length){
@@ -3049,6 +3052,17 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
         else if(saveLocalSnapshots.pending)saveLocalSnapshots.pending.then(saved=>{if(saved&&now>=lastLocalSnapshotAt){lastLocalSnapshotAt=now;lastLocalSnapshotSignature=signature;}}).catch(()=>{});
         return ok;
       }catch(error){ console.warn('本机快照保存失败',error); return false; }
+    }
+    let ordinarySnapshotTimer=null;
+    function queueOrdinarySnapshot(reason='自动保存'){
+      clearTimeout(ordinarySnapshotTimer);
+      if(Date.now()-lastLocalSnapshotAt<30000)return;
+      const token=workspaceRequestToken();
+      ordinarySnapshotTimer=setTimeout(()=>{
+        ordinarySnapshotTimer=null;
+        if(workspaceSwitching||!workspaceRequestCurrent(token)||!workspaceScopeReady())return;
+        recordLocalSnapshot(reason,false);
+      },1500);
     }
     async function recordLocalSnapshotDurably(reason,force=true){
       try{
@@ -3210,8 +3224,12 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
         if(persistLocalState.lastRaw===raw&&persistLocalState.lastStored===existing)return 'full';
         if(existing?.startsWith('GGZLZW1:')||existing?.startsWith('GGZPROJ2:')){
           const packed=typeof encodeLocalProjectCache==='function'?encodeLocalProjectCache(payload,undefined,true):encodeHistoryStorage(payload,raw);
-          if((typeof serializeWithMergeArchives==='function'?serializeWithMergeArchives(decodeHistoryStorage(packed,null)):JSON.stringify(decodeHistoryStorage(packed,null)))!==raw)throw new Error('本机压缩校验未通过');
-          localStorage.setItem(STORAGE_KEY,packed);persistLocalState.lastRaw=raw;persistLocalState.lastStored=packed;return 'full';
+          // encodeLocalProjectCache validates every new/changed block before
+          // caching it; unchanged blocks are reused only after exact raw equality.
+          // Avoid decoding the whole project again for every single keystroke.
+          localStorage.setItem(STORAGE_KEY,packed);
+          if(localStorage.getItem(STORAGE_KEY)!==packed)throw new Error('本机缓存写入校验未通过');
+          persistLocalState.lastRaw=raw;persistLocalState.lastStored=packed;return 'full';
         }
         localStorage.setItem(STORAGE_KEY,raw);persistLocalState.lastRaw=raw;persistLocalState.lastStored=raw;
         return 'full';
@@ -3251,7 +3269,10 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       captureActiveSheet();
       const localSaved=persistLocalState();
       if(typeof invalidateDerivedViews==='function')invalidateDerivedViews();
-      if(localSaved!=='failed'&&!options.skipSnapshot) recordLocalSnapshot(options.snapshotReason||'自动保存',options.forceSnapshot===true);
+      if(localSaved!=='failed'&&!options.skipSnapshot){
+        if(options.forceSnapshot===true)recordLocalSnapshot(options.snapshotReason||'自动保存',true);
+        else queueOrdinarySnapshot(options.snapshotReason||'自动保存');
+      }
       if($('localStatus')){ $('localStatus').textContent=localSaved==='full'?'本机已保存':(localSaved==='light'?'本机已轻量保存':'本机保存失败'); $('localStatus').style.color=localSaved==='failed'?'var(--bad)':(localSaved==='light'?'var(--warn)':'var(--ok)'); }
       if(localSaved==='failed'){
         localRevision++;
