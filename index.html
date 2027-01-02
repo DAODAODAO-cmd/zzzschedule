@@ -259,7 +259,7 @@ html.auth-pending body,html.auth-locked body{overflow:hidden;}
 </style>
 <style id="startup-safety-style">#ggzStartup{position:fixed;inset:0;z-index:20000;display:grid;place-items:center;background:#f9f6fa;color:#3a2b40;font:15px/1.7 system-ui,sans-serif}#ggzStartup[hidden]{display:none!important}#ggzStartup>div{max-width:480px;margin:22px;padding:28px;border:1px solid #e6dce9;border-radius:18px;background:white}#ggzStartup button{padding:9px 16px;margin:8px 8px 0 0;border:1px solid #dccadd;border-radius:8px;background:#fff;cursor:pointer}html.boot-loading #appConfirmOverlay{z-index:30000!important}</style>
 <script id="ggz-startup-monitor">(()=>{const start=performance.now(),marks=[];let active=true,timer;const text=s=>{const n=document.getElementById('ggzStartupText');if(n)n.textContent=s;};const mark=s=>{if(marks.length<128)marks.push({stage:s,ms:Math.round(performance.now()-start)});text(s);};window.__ggzStartup={marks,mark,download(){const a=document.createElement('a'),url=URL.createObjectURL(new Blob([JSON.stringify({format:'ggz-startup-timings-v5',active,marks},null,2)],{type:'application/json'}));a.href=url;a.download='启动耗时-不含业务数据.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);},finish(){if(!active)return;mark('页面已就绪');active=false;clearTimeout(timer);document.documentElement.classList.remove('boot-loading');const n=document.getElementById('ggzStartup');if(n)n.hidden=true;},fail(s){if(!active)return;mark('启动尚未完成');text(s+'。本机数据未清除；不要导入旧备份或强制上传。');const n=document.getElementById('ggzStartupActions');if(n)n.hidden=false;},get active(){return active;}};window.addEventListener('error',e=>{if(active&&e.message)window.__ggzStartup.fail('启动未完成：'+e.message);});window.addEventListener('unhandledrejection',e=>{if(active)window.__ggzStartup.fail('启动请求未完成：'+String(e.reason?.message||e.reason||'请检查网络'));});timer=setTimeout(()=>{if(active)window.__ggzStartup.fail('连接耗时较长，请查看当前阶段或导出启动耗时');},20000);})();</script></head>
-<body data-version="v7-native-startup"><div id="ggzStartup" role="status" aria-live="polite"><div><h2>谷子调排簿</h2><p id="ggzStartupText">正在启动，业务数据将在组权限校验后显示…</p><div id="ggzStartupActions" hidden><button type="button" onclick="location.reload()">重试加载</button><button type="button" onclick="window.__ggzStartup.download()">导出启动耗时</button><button type="button" onclick="document.getElementById('ggzStartup').hidden=true">查看登录／连接状态</button></div><small>无需清缓存，不会读取旧备份覆盖当前数据。</small></div></div><noscript>请启用 JavaScript 后打开；本机数据不会在此被清除。</noscript>
+<body data-version="v8-native-startup"><div id="ggzStartup" role="status" aria-live="polite"><div><h2>谷子调排簿</h2><p id="ggzStartupText">正在启动，业务数据将在组权限校验后显示…</p><div id="ggzStartupActions" hidden><button type="button" onclick="location.reload()">重试加载</button><button type="button" onclick="window.__ggzStartup.download()">导出启动耗时</button><button type="button" onclick="document.getElementById('ggzStartup').hidden=true">查看登录／连接状态</button></div><small>无需清缓存，不会读取旧备份覆盖当前数据。</small></div></div><noscript>请启用 JavaScript 后打开；本机数据不会在此被清除。</noscript>
 <div id="dc-root">
 
 <div id="authGate" class="auth-gate" role="dialog" aria-modal="true" aria-labelledby="authTitle">
@@ -2453,7 +2453,7 @@ body.export-rendering .cart-count{ font-size:28px; }
         return decodeHistoryStorage(localStorage.getItem(key),null);
       }
       const db=await new Promise((resolve,reject)=>{const request=indexedDB.open('ggzWorkspaceCopies_v1',1);request.onupgradeneeded=()=>{if(!request.result.objectStoreNames.contains('copies'))request.result.createObjectStore('copies');};request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error||new Error('独立备份库无法打开'));request.onblocked=()=>reject(new Error('独立备份库被旧页面占用，请关闭旧标签页后重试'));});
-      if(write&&key==='ggzProjectSnapshotsDurable_v1'){
+      if(write&&(key==='ggzProjectSnapshotsDurable_v1'||key==='ggzProjectSnapshotIndex_v2')){
         try{return await new Promise((resolve,reject)=>{
           const tx=db.transaction('copies','readwrite'),store=tx.objectStore('copies');let result;
           const read=store.get(key);read.onsuccess=()=>{try{if(read.result!=null&&!Array.isArray(read.result))throw new Error('原独立快照格式异常，未覆盖');result=mergeLocalSnapshotLists(value,read.result);store.put(result,key);}catch(error){reject(error);tx.abort();}};
@@ -2973,43 +2973,75 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
     function compactStoredHistories(){
       [UNDO_STORAGE_KEY,LOCAL_SNAPSHOT_KEY].forEach(key=>{try{const raw=localStorage.getItem(key);if(!raw||raw.startsWith('GGZLZW1:'))return;const value=decodeHistoryStorage(raw,null);if(key===LOCAL_SNAPSHOT_KEY&&Array.isArray(value))value.forEach(item=>{if(item?.signature)delete item.signature;});const packed=encodeHistoryStorage(value);if(packed.length<raw.length)localStorage.setItem(key,packed);}catch(error){console.warn('旧快照压缩未完成，保留原记录',error);}});
     }
-    let durableSnapshotCache=[],durableSnapshotReady=false,durableSnapshotQueue=Promise.resolve();
+    let durableSnapshotCache=[],durableSnapshotReady=false,durableSnapshotQueue=Promise.resolve(),snapshotWriteJobs=0;
     const DURABLE_SNAPSHOTS_KEY='ggzProjectSnapshotsDurable_v1';
+    const SNAPSHOT_INDEX_KEY='ggzProjectSnapshotIndex_v2';
+    function snapshotPayloadKey(item){return 'ggzProjectSnapshotEntry_v2:'+String(item.id);}
+    function snapshotMetadata(item,legacy=false){
+      return {id:item.id,workspaceCode:item.workspaceCode,workspaceName:item.workspaceName,createdAt:item.createdAt,reason:item.reason,summary:item.summary,sheetCount:item.sheetCount??item.payload?.sheets?.length??0,payloadKey:item.payloadKey||(legacy?'':snapshotPayloadKey(item)),legacy:!!legacy,payload:{workspaceBinding:item.payload?.workspaceBinding?{...item.payload.workspaceBinding}:null,sheets:[]}};
+    }
+    async function resolveSnapshotItem(item){
+      if(!item)throw new Error('快照不存在');
+      if(item.payload?.sheets?.length)return item;
+      if(item.payloadKey){const saved=await workspaceCopyStore(item.payloadKey);if(saved?.id!==item.id||!Array.isArray(saved.payload?.sheets)||!saved.payload.sheets.length)throw new Error('快照正文未能读出，原记录保留');return saved;}
+      const legacy=await workspaceCopyStore(DURABLE_SNAPSHOTS_KEY),found=Array.isArray(legacy)?legacy.find(s=>s.id===item.id):null;
+      if(found)return found;
+      const local=decodeHistoryStorage(localStorage.getItem(LOCAL_SNAPSHOT_KEY),[]),fallback=Array.isArray(local)?local.find(s=>s.id===item.id):null;
+      if(!fallback)throw new Error('旧快照正文未能读出，原记录保留');return fallback;
+    }
     function mergeLocalSnapshotLists(...lists){
       const map=new Map();for(const list of lists)for(const item of Array.isArray(list)?list:[]){if(item?.id&&Array.isArray(item.payload?.sheets)&&!map.has(item.id))map.set(item.id,item);}
       return [...map.values()].sort((a,b)=>String(b.createdAt||'').localeCompare(String(a.createdAt||'')));
     }
-    async function hydrateDurableSnapshots(){
+    async function hydrateDurableSnapshots(includeLegacy=false){
       if(typeof indexedDB==='undefined')return false;
-      const saved=await workspaceCopyStore(DURABLE_SNAPSHOTS_KEY);
+      const saved=await workspaceCopyStore(SNAPSHOT_INDEX_KEY);
       if(saved!==null&&!Array.isArray(saved))throw new Error('独立快照库格式异常，原记录保留');
-      durableSnapshotCache=mergeLocalSnapshotLists(saved,durableSnapshotCache);durableSnapshotReady=true;return true;
+      durableSnapshotCache=mergeLocalSnapshotLists(saved,durableSnapshotCache);
+      // Old monolithic history is retained untouched, and never loaded by a
+      // checkbox/save. Read it only on an explicit snapshot recovery request.
+      if(includeLegacy){
+        const old=await workspaceCopyStore(DURABLE_SNAPSHOTS_KEY);
+        if(old!==null&&!Array.isArray(old))throw new Error('旧独立快照格式异常，原记录保留');
+        const local=decodeHistoryStorage(localStorage.getItem(LOCAL_SNAPSHOT_KEY),[]);
+        durableSnapshotCache=mergeLocalSnapshotLists(durableSnapshotCache,(old||[]).map(item=>snapshotMetadata(item,true)),(Array.isArray(local)?local:[]).map(item=>snapshotMetadata(item,true)));
+      }
+      durableSnapshotReady=true;return true;
     }
     function queueDurableSnapshots(list){
-      const candidate=deepClone(list);
+      const candidate=(Array.isArray(list)?list:[]).filter(item=>item?.id&&Array.isArray(item.payload?.sheets)&&item.payload.sheets.length);
+      snapshotWriteJobs++;
       const job=durableSnapshotQueue.catch(()=>{}).then(async()=>{
         if(typeof indexedDB==='undefined')throw new Error('浏览器未提供独立备份库');
-        const prior=await workspaceCopyStore(DURABLE_SNAPSHOTS_KEY);
-        const combined=mergeLocalSnapshotLists(candidate,prior);
-        await workspaceCopyStore(DURABLE_SNAPSHOTS_KEY,combined,true);
-        const check=await workspaceCopyStore(DURABLE_SNAPSHOTS_KEY);
-        if(!Array.isArray(check)||combined.some(item=>!check.some(saved=>saved.id===item.id&&JSON.stringify(saved)===JSON.stringify(item))))throw new Error('独立快照读回校验失败，未确认保存');
-        durableSnapshotCache=check;durableSnapshotReady=true;return true;
+        for(const item of candidate){
+          const key=snapshotPayloadKey(item),raw=JSON.stringify(item),prior=await workspaceCopyStore(key);
+          if(prior&&JSON.stringify(prior)!==raw)throw new Error('快照标识重复，原快照未覆盖');
+          if(!prior)await workspaceCopyStore(key,item,true);
+          const check=await workspaceCopyStore(key);
+          if(!check||JSON.stringify(check)!==raw)throw new Error('独立快照读回校验失败，未确认保存');
+          const meta=snapshotMetadata(item);await workspaceCopyStore(SNAPSHOT_INDEX_KEY,[meta],true);
+          const index=await workspaceCopyStore(SNAPSHOT_INDEX_KEY);
+          if(!Array.isArray(index)||!index.some(entry=>entry.id===meta.id&&entry.payloadKey===key))throw new Error('快照索引读回失败，正文仍保留');
+          durableSnapshotCache=mergeLocalSnapshotLists(index,durableSnapshotCache);
+        }
+        durableSnapshotReady=true;return true;
       }).catch(error=>{
         // A blocked independent store must not block an otherwise healthy
         // legacy store. Keep the whole recoverable list on either path.
         try{
-          const fallback=mergeLocalSnapshotLists(candidate,loadLocalSnapshots()),packed=encodeHistoryStorage(fallback);
+          const local=decodeHistoryStorage(localStorage.getItem(LOCAL_SNAPSHOT_KEY),[]),fallback=mergeLocalSnapshotLists(candidate,local),packed=encodeHistoryStorage(fallback);
           localStorage.setItem(LOCAL_SNAPSHOT_KEY,packed);
           if(localStorage.getItem(LOCAL_SNAPSHOT_KEY)!==packed)throw new Error('旧快照缓存读回不一致');
-          durableSnapshotCache=fallback;durableSnapshotReady=false;return true;
+          durableSnapshotCache=mergeLocalSnapshotLists(fallback.map(item=>snapshotMetadata(item,true)),durableSnapshotCache);durableSnapshotReady=false;return true;
         }catch(legacyError){throw new Error(String(error.message||error)+'；旧快照缓存：'+String(legacyError.message||legacyError));}
       });
-      durableSnapshotQueue=job;job.catch(error=>{saveLocalSnapshots.lastError=String(error.message||error);console.warn('独立快照保存失败',error);});
-      saveLocalSnapshots.pending=job;return job;
+      const tracked=job.finally(()=>{snapshotWriteJobs--;});
+      durableSnapshotQueue=tracked;tracked.catch(error=>{saveLocalSnapshots.lastError=String(error.message||error);console.warn('独立快照保存失败',error);});
+      saveLocalSnapshots.pending=tracked;return tracked;
     }
     function loadLocalSnapshots(){
-      try{ const list=decodeHistoryStorage(localStorage.getItem(LOCAL_SNAPSHOT_KEY),[]); return mergeLocalSnapshotLists(list,durableSnapshotCache); }catch(_){ return mergeLocalSnapshotLists(durableSnapshotCache); }
+      if(typeof indexedDB!=='undefined')return mergeLocalSnapshotLists(durableSnapshotCache);
+      try{return mergeLocalSnapshotLists(decodeHistoryStorage(localStorage.getItem(LOCAL_SNAPSHOT_KEY),[]),durableSnapshotCache);}catch(_){return mergeLocalSnapshotLists(durableSnapshotCache);}
     }
     function saveLocalSnapshots(list){
       saveLocalSnapshots.lastError='';
@@ -3043,7 +3075,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
         if(isProbablyBlankProject(payload)) return false;
         const signature=typeof serializeWithMergeArchives==='function'?serializeWithMergeArchives(payload):JSON.stringify(payload);
         if(!force&&signature===lastLocalSnapshotSignature) return false;
-        const savedSnapshots=loadLocalSnapshots(),latestForWorkspace=savedSnapshots.find(item=>item.workspaceCode===String(syncCode||''));
+        const savedSnapshots=typeof indexedDB==='undefined'?loadLocalSnapshots():[],latestForWorkspace=savedSnapshots.find(item=>item.workspaceCode===String(syncCode||''));
         if(reason==='打开页面时'&&latestForWorkspace&&JSON.stringify(latestForWorkspace.payload)===signature){lastLocalSnapshotAt=now;lastLocalSnapshotSignature=signature;return true;}
         const list=savedSnapshots.filter(item=>item.workspaceCode!==String(syncCode||'')||JSON.stringify(item.payload)!==signature);
         list.unshift({id:`snap_${now}_${Math.random().toString(36).slice(2,7)}`,workspaceCode:String(syncCode||''),workspaceName:currentWorkspace()?.name||'本机数据',createdAt:new Date(now).toISOString(),reason,summary:snapshotSummary(payload),payload});
@@ -3053,16 +3085,21 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
         return ok;
       }catch(error){ console.warn('本机快照保存失败',error); return false; }
     }
-    let ordinarySnapshotTimer=null;
-    function queueOrdinarySnapshot(reason='自动保存'){
-      clearTimeout(ordinarySnapshotTimer);
-      if(Date.now()-lastLocalSnapshotAt<30000)return;
-      const token=workspaceRequestToken();
-      ordinarySnapshotTimer=setTimeout(()=>{
-        ordinarySnapshotTimer=null;
-        if(workspaceSwitching||!workspaceRequestCurrent(token)||!workspaceScopeReady())return;
-        recordLocalSnapshot(reason,false);
-      },1500);
+    let ordinarySnapshotTimer=null,ordinarySnapshotRequest=null;
+    function queueOrdinarySnapshot(reason='自动保存',force=false){
+      const token=workspaceRequestToken(),previous=ordinarySnapshotRequest;
+      force=force||!!(previous&&previous.token.code===token.code&&previous.token.epoch===token.epoch&&previous.force);
+      if(!force&&Date.now()-lastLocalSnapshotAt<30000)return;
+      clearTimeout(ordinarySnapshotTimer);ordinarySnapshotRequest={token,reason,force};
+      const run=()=>{
+        const request=ordinarySnapshotRequest;ordinarySnapshotTimer=null;
+        if(!request||workspaceSwitching||!workspaceRequestCurrent(request.token)||!workspaceScopeReady()){ordinarySnapshotRequest=null;return;}
+        // Post-edit requests coalesce while storage is busy. Do not capture and
+        // queue a whole additional project for every rapid checkbox change.
+        if(snapshotWriteJobs){ordinarySnapshotTimer=setTimeout(run,500);return;}
+        ordinarySnapshotRequest=null;recordLocalSnapshot(request.reason,request.force);
+      };
+      ordinarySnapshotTimer=setTimeout(run,1500);
     }
     async function recordLocalSnapshotDurably(reason,force=true){
       try{
@@ -3087,8 +3124,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
         if(snapshotRaw){
           const list=decodeHistoryStorage(snapshotRaw,null);if(!Array.isArray(list))throw new Error('旧快照无法验证，未迁移');
           await queueDurableSnapshots(list);
-          const migrated=await workspaceCopyStore(DURABLE_SNAPSHOTS_KEY);
-          if(!Array.isArray(migrated)||list.some(item=>!migrated.some(saved=>saved.id===item.id&&JSON.stringify(saved)===JSON.stringify(item))))throw new Error('旧快照仍保存在原缓存，独立库尚未验证成功，未移除原记录');
+          for(const item of list){const migrated=await workspaceCopyStore(snapshotPayloadKey(item));if(!migrated||JSON.stringify(migrated)!==JSON.stringify(item))throw new Error('旧快照仍保存在原缓存，独立库尚未验证成功，未移除原记录');}
           if(localStorage.getItem(LOCAL_SNAPSHOT_KEY)===snapshotRaw)localStorage.removeItem(LOCAL_SNAPSHOT_KEY);
         }
         const keys=[];for(let i=0;i<localStorage.length;i++){const key=localStorage.key(i);if(/^ggzRealtimeBaseline_v1:|^ggzWorkspaceLocal_v2:/.test(key||''))keys.push(key);}
@@ -3135,7 +3171,9 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       return bestScore>0?best:null;
     }
     async function restoreLocalSnapshotDialog(wholeGroup=false){
-      try{await hydrateDurableSnapshots();}catch(error){console.warn('保留旧快照读取路径',error);}
+      const recoveryToken=workspaceRequestToken();
+      try{await hydrateDurableSnapshots(true);}catch(error){console.warn('保留旧快照读取路径',error);}
+      if(!workspaceRequestCurrent(recoveryToken))return;
       const list=loadLocalSnapshots().filter(item=>item.workspaceCode===String(syncCode||'')&&item.payload?.workspaceBinding?.scopeVersion===3&&item.payload.workspaceBinding.code===String(syncCode||'')&&item.payload.workspaceBinding.userId===authCurrentUser?.id);
       if(!list.length){ await appAlert('这个浏览器里还没有可恢复的本机快照。以后每次保存会自动留下最近版本。','本机快照'); return; }
       if(wholeGroup){ await restoreWholeGroupSnapshotDialog(list); return; }
@@ -3145,9 +3183,11 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       if(answer===null) return;
       const index=Math.max(0,(parseInt(answer,10)||0)-1), item=list[index];
       if(!item){ await appAlert('没有这个编号，请重新打开再选。','本机快照'); return; }
-      const snapSheet=findMatchingSheetInSnapshot(item.payload,currentSheet);
+      const resolved=await resolveSnapshotItem(item),snapSheet=findMatchingSheetInSnapshot(resolved.payload,currentSheet);
+      if(!workspaceRequestCurrent(recoveryToken))return;
       if(!snapSheet){ await appAlert(`这份快照里没有找到能对应「${currentName}」的排单。请选择另一份快照，或先切到要恢复的排单。`,'恢复当前排单'); return; }
       if(!await appConfirm(`确定只恢复当前排单吗？\n当前排单：${currentName}\n快照排单：${snapSheet.name||'未命名'}\n快照时间：${new Date(item.createdAt).toLocaleString('zh-CN')}\n\n其他排单、收款码和追加费用不会被恢复。恢复后不会自动上传云端。`,'恢复当前排单','确认恢复')) return;
+      if(!workspaceRequestCurrent(recoveryToken))return;
       recordLocalSnapshot('恢复快照前',true);
       try{
         captureActiveSheet();
@@ -3167,6 +3207,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
     }
     async function restoreWholeGroupSnapshotDialog(list){
       if(currentWorkspace()&&currentWorkspace().role!=='owner'){await appAlert('整个协作组恢复请由管理员操作。');return;}
+      const recoveryToken=workspaceRequestToken();
       const code=String(syncCode||'');
       const lines=list.slice(0,15).map((s,i)=>`${i+1}. ${new Date(s.createdAt).toLocaleString('zh-CN')}${s.workspaceCode===undefined?' · 旧版快照，所属组待核对':''} · ${s.summary||snapshotSummary(s.payload)}`).join('\n\n');
       const answer=await appPrompt(`恢复整个协作组的数据：包括全部表、收退补记录、国际与追加费用。\n后来删除的表可找回，但快照之后的新表和修改也会回退。\n旧版快照无法识别所属组，请仔细核对表名，不确定请取消。\n\n${lines}`,'1','整个协作组快照','下一步');
@@ -3185,7 +3226,9 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       clearIdleCloudUpload();cloudConflictPaused=true;
       try{
         localStorage.setItem(COLLAB_ENABLED_KEY_PREFIX+code,'0');
-        applyProjectPayload(deepClone(item.payload),code);
+        const resolved=await resolveSnapshotItem(item);
+        if(!workspaceRequestCurrent(recoveryToken))throw new Error('账号或协作组已变化，本次未恢复');
+        applyProjectPayload(deepClone(resolved.payload),code);
         if(persistLocalState()==='failed')throw new Error('本机空间不足，恢复没有保存');
         restoredSnapshotPendingUpload=true;localStorage.setItem('ggzRestoredPendingPublish_v1:'+code,'1');cloudDirty=true;rememberCloudDirty(code,true);
         cloudConflictPaused=true;clearIdleCloudUpload();syncCollabUI();renderSheetTabs();
@@ -3200,8 +3243,9 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
     async function cleanLocalSnapshots(){
       captureActiveSheet();
       const oldUndo=localStorage.getItem(UNDO_STORAGE_KEY),oldSnapshots=localStorage.getItem(LOCAL_SNAPSHOT_KEY);
-      try{await hydrateDurableSnapshots();}catch(_){}
-      downloadBackup({...deepClone(localStatePayload()),savedUndoHistory:oldUndo,savedProjectSnapshots:encodeHistoryStorage(loadLocalSnapshots())},'全部数据与旧快照-清理前备份.json');
+      try{await hydrateDurableSnapshots(true);}catch(_){}
+      const snapshotExport=[];for(const meta of loadLocalSnapshots())snapshotExport.push(await resolveSnapshotItem(meta));
+      downloadBackup({...deepClone(localStatePayload()),savedUndoHistory:oldUndo,savedProjectSnapshots:encodeHistoryStorage(snapshotExport)},'全部数据与旧快照-清理前备份.json');
       if(!await appConfirm('已发起下载完整备份。请先确认文件已保存，再清理。\n\n只清理本机的旧撤回记录和旧快照，不删除排单、收款退款账或云端数据。清理后不能再用旧撤回记录，旧快照已保存在下载文件里。','安全清理旧快照','已下载备份，清理'))return;
       if(oldUndo!==localStorage.getItem(UNDO_STORAGE_KEY)||oldSnapshots!==localStorage.getItem(LOCAL_SNAPSHOT_KEY)){await appAlert('等待期间记录有更新，请重新清理，避免删除未备份的新记录。');return;}
       localStorage.removeItem(UNDO_STORAGE_KEY);localStorage.removeItem(LOCAL_SNAPSHOT_KEY);
@@ -3270,8 +3314,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       const localSaved=persistLocalState();
       if(typeof invalidateDerivedViews==='function')invalidateDerivedViews();
       if(localSaved!=='failed'&&!options.skipSnapshot){
-        if(options.forceSnapshot===true)recordLocalSnapshot(options.snapshotReason||'自动保存',true);
-        else queueOrdinarySnapshot(options.snapshotReason||'自动保存');
+        queueOrdinarySnapshot(options.snapshotReason||'自动保存',options.forceSnapshot===true);
       }
       if($('localStatus')){ $('localStatus').textContent=localSaved==='full'?'本机已保存':(localSaved==='light'?'本机已轻量保存':'本机保存失败'); $('localStatus').style.color=localSaved==='failed'?'var(--bad)':(localSaved==='light'?'var(--warn)':'var(--ok)'); }
       if(localSaved==='failed'){
@@ -5296,6 +5339,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       }finally{if(workspaceRequestCurrent(requestToken)){cloudBusy=false;cloudPublishingCollab=false;renderWorkspaceUI();if(collabEnabled&&collabNeedsSend)scheduleCollabSync();}}
     }
     async function showLocalSnapshotInfo(){
+      try{await hydrateDurableSnapshots();}catch(_){}
       const list=loadLocalSnapshots().filter(item=>item.workspaceCode===String(syncCode||'')&&item.payload?.workspaceBinding?.scopeVersion===3&&item.payload.workspaceBinding.code===String(syncCode||'')&&item.payload.workspaceBinding.userId===authCurrentUser?.id),last=list[0];
       await appAlert('快照保存在当前设备、当前浏览器里，不会随实时同步自动传给其他电脑。\n\n有数据变化并触发保存时，自动快照两次之间至少间隔 30 秒，不是固定每 30 秒定时备份；上传、恢复、删除等部分操作会额外保存。\n最多保留最近 20 份，空间不足时可能更少；不保证包含图片。版本日志不等于可恢复快照。\n\n现在可点“保存快照”主动保存，重要节点再导出 JSON 文件。恢复入口可选择只恢复当前表或整个协作组。\n\n当前协作组本机可见 '+list.length+' 份'+(last?'；最近：'+new Date(last.createdAt).toLocaleString('zh-CN')+' · '+last.reason:'')+'。','快照保存说明');
     }
