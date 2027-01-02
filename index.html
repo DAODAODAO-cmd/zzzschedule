@@ -259,7 +259,7 @@ html.auth-pending body,html.auth-locked body{overflow:hidden;}
 </style>
 <style id="startup-safety-style">#ggzStartup{position:fixed;inset:0;z-index:20000;display:grid;place-items:center;background:#f9f6fa;color:#3a2b40;font:15px/1.7 system-ui,sans-serif}#ggzStartup[hidden]{display:none!important}#ggzStartup>div{max-width:480px;margin:22px;padding:28px;border:1px solid #e6dce9;border-radius:18px;background:white}#ggzStartup button{padding:9px 16px;margin:8px 8px 0 0;border:1px solid #dccadd;border-radius:8px;background:#fff;cursor:pointer}html.boot-loading #appConfirmOverlay{z-index:30000!important}</style>
 <script id="ggz-startup-monitor">(()=>{const start=performance.now(),marks=[];let active=true,timer;const text=s=>{const n=document.getElementById('ggzStartupText');if(n)n.textContent=s;};const mark=s=>{if(marks.length<128)marks.push({stage:s,ms:Math.round(performance.now()-start)});text(s);};window.__ggzStartup={marks,mark,download(){const a=document.createElement('a'),url=URL.createObjectURL(new Blob([JSON.stringify({format:'ggz-startup-timings-v5',active,marks},null,2)],{type:'application/json'}));a.href=url;a.download='启动耗时-不含业务数据.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);},finish(){if(!active)return;mark('页面已就绪');active=false;clearTimeout(timer);document.documentElement.classList.remove('boot-loading');const n=document.getElementById('ggzStartup');if(n)n.hidden=true;},fail(s){if(!active)return;mark('启动尚未完成');text(s+'。本机数据未清除；不要导入旧备份或强制上传。');const n=document.getElementById('ggzStartupActions');if(n)n.hidden=false;},get active(){return active;}};window.addEventListener('error',e=>{if(active&&e.message)window.__ggzStartup.fail('启动未完成：'+e.message);});window.addEventListener('unhandledrejection',e=>{if(active)window.__ggzStartup.fail('启动请求未完成：'+String(e.reason?.message||e.reason||'请检查网络'));});timer=setTimeout(()=>{if(active)window.__ggzStartup.fail('连接耗时较长，请查看当前阶段或导出启动耗时');},20000);})();</script></head>
-<body data-version="v8-native-startup"><div id="ggzStartup" role="status" aria-live="polite"><div><h2>谷子调排簿</h2><p id="ggzStartupText">正在启动，业务数据将在组权限校验后显示…</p><div id="ggzStartupActions" hidden><button type="button" onclick="location.reload()">重试加载</button><button type="button" onclick="window.__ggzStartup.download()">导出启动耗时</button><button type="button" onclick="document.getElementById('ggzStartup').hidden=true">查看登录／连接状态</button></div><small>无需清缓存，不会读取旧备份覆盖当前数据。</small></div></div><noscript>请启用 JavaScript 后打开；本机数据不会在此被清除。</noscript>
+<body data-version="v9-native-startup"><div id="ggzStartup" role="status" aria-live="polite"><div><h2>谷子调排簿</h2><p id="ggzStartupText">正在启动，业务数据将在组权限校验后显示…</p><div id="ggzStartupActions" hidden><button type="button" onclick="location.reload()">重试加载</button><button type="button" onclick="window.__ggzStartup.download()">导出启动耗时</button><button type="button" onclick="document.getElementById('ggzStartup').hidden=true">查看登录／连接状态</button></div><small>无需清缓存，不会读取旧备份覆盖当前数据。</small></div></div><noscript>请启用 JavaScript 后打开；本机数据不会在此被清除。</noscript>
 <div id="dc-root">
 
 <div id="authGate" class="auth-gate" role="dialog" aria-modal="true" aria-labelledby="authTitle">
@@ -758,7 +758,7 @@ html.auth-pending body,html.auth-locked body{overflow:hidden;}
           <label>本批国际运费<input type="text" inputmode="decimal" id="intlTotalAmount" placeholder="0.00"></label>
           <label>整箱总重<input type="text" inputmode="decimal" id="intlPackagingAmount" placeholder="商品+箱子，如 11000g"></label>
           <label>分摊方式<select id="intlSplitMode"><option value="weight">按重量</option><option value="points">按点数</option><option value="head">按人头</option></select></label>
-          <label id="intlPackagingSplitLabel">箱子重量分摊<select id="intlPackagingSplitMode"><option value="head">按本批人数均分</option><option value="weight">按商品重量占比</option></select></label>
+          <label id="intlPackagingSplitLabel">箱子重量分摊<select id="intlPackagingSplitMode"><option value="weight">按商品重量占比</option><option value="head">按本批人数均分</option></select></label>
           <label>显示方式<select id="intlPreviewMode"><option value="detail">分类</option><option value="merged">合并</option></select></label>
         </div>
         <div class="hint intl-split-tip" id="intlSplitTip">选择批次并填写分摊依据。</div>
@@ -1509,6 +1509,8 @@ html.workspace-unverified body>div:not(.wrap):not(#dc-root):not(#authGate):not(#
 .intl-bulk-weight-tools input[data-weight-bulk-value]{width:110px;min-width:0;box-sizing:border-box;}
 .intl-bulk-weight-tools button{min-height:40px;}
 .intl-bulk-weight-tools [data-weight-bulk-status]{flex-basis:100%;}
+.intl-bulk-weight-tools .intl-weight-search{flex:1 1 280px;}
+.intl-bulk-weight-tools [data-weight-search]{flex:1;min-width:120px;width:100%;box-sizing:border-box;}
 .intl-weight-choice{display:flex;gap:8px;align-items:center;min-height:40px;min-width:0;overflow-wrap:anywhere;margin:0;cursor:pointer;}
 .intl-weight-choice input[data-bulk-weight-select]{width:18px!important;height:18px;min-width:18px;flex:0 0 18px;margin:0;padding:0!important;}
 @media(max-width:620px){.intl-bulk-weight-tools label{flex-basis:100%;}.intl-bulk-weight-tools [data-weight-apply]{width:100%;}.intl-bulk-weight-tools button{min-height:44px;}}
@@ -3815,15 +3817,17 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
     function attachIntlBulkWeightEditor(root,{onApply=()=>{},isCurrent=()=>true}={}){
       if(root.intlBulkWeightCleanup)root.intlBulkWeightCleanup();
       const tools=document.createElement('div');tools.className='intl-bulk-weight-tools';
-      tools.innerHTML='<button type="button" class="btn-ghost" data-weight-select-all>全选</button><button type="button" class="btn-ghost" data-weight-select-none>全不选</button><label>统一每件重量（g）<input type="text" inputmode="decimal" data-weight-bulk-value placeholder="例如 20.5" aria-label="统一每件重量（克）"></label><button type="button" class="btn-primary" data-weight-apply disabled>应用到勾选谷子</button><span class="hint" data-weight-bulk-status>已选 0 款，仅修改本次重量草稿</span>';
+      tools.innerHTML='<label class="intl-weight-search">搜索谷子<input type="search" data-weight-search placeholder="搜索商品名，空格分隔关键词" aria-label="搜索重量列表的谷子"></label><button type="button" class="btn-ghost" data-weight-search-clear>清空搜索</button><button type="button" class="btn-ghost" data-weight-select-all>全选当前结果</button><button type="button" class="btn-ghost" data-weight-select-none>全不选</button><label>统一每件重量（g）<input type="text" inputmode="decimal" data-weight-bulk-value placeholder="例如 20.5" aria-label="统一每件重量（克）"></label><button type="button" class="btn-primary" data-weight-apply disabled>应用到勾选谷子</button><span class="hint" data-weight-bulk-status>已选 0 款，仅修改本次重量草稿</span>';
       root.prepend(tools);
       const rows=()=>[...root.querySelectorAll('[data-intl-weight-row]')],input=tools.querySelector('[data-weight-bulk-value]'),apply=tools.querySelector('[data-weight-apply]'),status=tools.querySelector('[data-weight-bulk-status]');
-      const selected=()=>rows().filter(row=>row.querySelector('[data-bulk-weight-select]')?.checked);
+      const selected=()=>rows().filter(row=>row.querySelector('[data-bulk-weight-select]')?.checked),visible=()=>rows().filter(row=>row.dataset.weightSearchHidden!=='1'),search=tools.querySelector('[data-weight-search]');
       const valid=()=>/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(input.value.trim())&&Number.isFinite(Number(input.value))&&Number(input.value)>=0;
-      const update=()=>{const count=selected().length;apply.disabled=!count||!valid();status.textContent='已选 '+count+' 款，仅修改本次重量草稿';};
-      tools.querySelector('[data-weight-select-all]').addEventListener('click',()=>{rows().forEach(row=>row.querySelector('[data-bulk-weight-select]').checked=true);update();});
+      const update=()=>{const chosen=selected(),count=chosen.length,hidden=chosen.filter(row=>row.dataset.weightSearchHidden==='1').length;apply.disabled=!count||!valid();status.textContent='显示 '+visible().length+' / '+rows().length+' 款 · 已选 '+count+' 款'+(hidden?'（其中 '+hidden+' 款在其他搜索结果中）':'')+'，仅修改本次重量草稿';};
+      const filter=()=>{const words=search.value.normalize('NFKC').trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);rows().forEach(row=>{const text=String(row.querySelector('.intl-weight-choice')?.textContent||row.textContent||'').normalize('NFKC').toLocaleLowerCase(),hidden=!words.every(word=>text.includes(word));if(hidden){row.dataset.weightSearchHidden='1';row.style.display='none';}else{delete row.dataset.weightSearchHidden;row.style.removeProperty('display');}});update();};
+      search.addEventListener('input',filter);tools.querySelector('[data-weight-search-clear]').addEventListener('click',()=>{search.value='';filter();});
+      tools.querySelector('[data-weight-select-all]').addEventListener('click',()=>{visible().forEach(row=>row.querySelector('[data-bulk-weight-select]').checked=true);update();});
       tools.querySelector('[data-weight-select-none]').addEventListener('click',()=>{rows().forEach(row=>row.querySelector('[data-bulk-weight-select]').checked=false);update();});
-      const change=e=>{if(e.target.matches('[data-bulk-weight-select]'))update();};root.addEventListener('change',change);root.intlBulkWeightCleanup=()=>root.removeEventListener('change',change);input.addEventListener('input',update);
+      const change=e=>{if(e.target.matches('[data-bulk-weight-select]'))update();};root.addEventListener('change',change);root.intlBulkWeightCleanup=()=>{root.removeEventListener('change',change);rows().forEach(row=>{if(row.dataset.weightSearchHidden==='1'){delete row.dataset.weightSearchHidden;row.style.removeProperty('display');}});tools.remove();};input.addEventListener('input',update);
       apply.addEventListener('click',()=>{
         if(!isCurrent()){status.textContent='批次或页面已变化，请重新勾选，未修改重量';return;}
         const chosen=selected();if(!chosen.length||!valid()){update();return;}
@@ -8323,7 +8327,7 @@ captureActiveSheet();const before={code:syncCode,active:activeWorkspaceId,bindin
       }else{
         if($('intlTotalAmount')) $('intlTotalAmount').value='';
         if($('intlPackagingAmount')) $('intlPackagingAmount').value='';
-        if($('intlPackagingSplitMode')) $('intlPackagingSplitMode').value='head';
+        if($('intlPackagingSplitMode')) $('intlPackagingSplitMode').value='weight';
       }
     }
     function scheduleIntlSplitCalculation(){
